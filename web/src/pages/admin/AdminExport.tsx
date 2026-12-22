@@ -29,36 +29,39 @@ export const AdminExport: React.FC = () => {
     loadTrainers();
   }, []);
 
-  const handleFetchPreview = async () => {
-    setLoadingPreview(true);
-    try {
-      const results = await fetchVisitsWithFilter({
-        startDateKey: startDate ? dateKeyFromStr(startDate) : undefined,
-        endDateKey: endDate ? dateKeyFromStr(endDate) : undefined,
-        state: stateFilter !== "ALL" ? stateFilter : undefined,
-        trainerId: trainerFilter !== "ALL" ? trainerFilter : undefined,
-        maxLimit: 1000,
-      });
-      setPreviewVisits(results);
-    } catch (err: any) {
-      alert("Error querying visits: " + err.message);
-    } finally {
-      setLoadingPreview(false);
-    }
-  };
-
   useEffect(() => {
-    handleFetchPreview();
+    let cancelled = false;
+    async function fetchPreview() {
+      setLoadingPreview(true);
+      try {
+        const results = await fetchVisitsWithFilter({
+          startDateKey: startDate ? dateKeyFromStr(startDate) : undefined,
+          endDateKey: endDate ? dateKeyFromStr(endDate) : undefined,
+          state: stateFilter !== "ALL" ? stateFilter : undefined,
+          trainerId: trainerFilter !== "ALL" ? trainerFilter : undefined,
+          maxLimit: 1000,
+        });
+        if (!cancelled) setPreviewVisits(results);
+      } catch (err: any) {
+        if (!cancelled) alert("Error querying visits: " + err.message);
+      } finally {
+        if (!cancelled) setLoadingPreview(false);
+      }
+    }
+    fetchPreview();
+    return () => {
+      cancelled = true;
+    };
   }, [startDate, endDate, stateFilter, trainerFilter]);
 
-  const handleExport = (type: "xlsx" | "csv") => {
+  const handleExport = async (type: "xlsx" | "csv") => {
     if (previewVisits.length === 0) {
       alert("No visits to export with current filters.");
       return;
     }
     setExporting(true);
     try {
-      exportVisitsToSpreadsheet(previewVisits, type);
+      await exportVisitsToSpreadsheet(previewVisits, type);
     } finally {
       setExporting(false);
     }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   Search,
@@ -51,18 +51,19 @@ export const AdminTrainers: React.FC = () => {
   const [formState, setFormState] = useState<string>("UP");
   const [formRole, setFormRole] = useState<"trainer" | "admin">("trainer");
   const [formStatus, setFormStatus] = useState<any>("Approved");
+  const [passwordTouched, setPasswordTouched] = useState<boolean>(false);
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const list = await fetchAllTrainers();
       setTrainers(list);
     } catch (err) {
       console.error("Error loading trainers:", err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -137,7 +138,7 @@ export const AdminTrainers: React.FC = () => {
         status: formStatus,
       });
 
-      await loadData();
+      await loadData(true);
       setIsEditOpen(false);
     } catch (err: any) {
       setFormError(err.message || "Failed to update trainer");
@@ -166,7 +167,7 @@ export const AdminTrainers: React.FC = () => {
         status: formStatus,
       });
 
-      await loadData();
+      await loadData(true);
       setIsAddOpen(false);
     } catch (err: any) {
       setFormError(err.message || "Failed to create user");
@@ -202,17 +203,21 @@ export const AdminTrainers: React.FC = () => {
     return clean ? `${clean}123` : "trainer123";
   };
 
-  const filtered = trainers.filter((t) => {
-    const matchesSearch =
-      t.name.toLowerCase().includes(search.toLowerCase()) ||
-      t.email.toLowerCase().includes(search.toLowerCase()) ||
-      (t.phone && t.phone.includes(search));
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return trainers.filter((t) => {
+      const matchesSearch =
+        !q ||
+        t.name.toLowerCase().includes(q) ||
+        t.email.toLowerCase().includes(q) ||
+        (t.phone && t.phone.includes(q));
 
-    const matchesStatus = statusFilter === "ALL" || t.status === statusFilter;
-    const matchesState = stateFilter === "ALL" || t.state === stateFilter;
+      const matchesStatus = statusFilter === "ALL" || t.status === statusFilter;
+      const matchesState = stateFilter === "ALL" || t.state === stateFilter;
 
-    return matchesSearch && matchesStatus && matchesState;
-  });
+      return matchesSearch && matchesStatus && matchesState;
+    });
+  }, [trainers, search, statusFilter, stateFilter]);
 
   return (
     <div className="flex flex-col gap-6 animate-fadeIn">
@@ -246,6 +251,7 @@ export const AdminTrainers: React.FC = () => {
               setFormState("UP");
               setFormRole("trainer");
               setFormStatus("Approved");
+              setPasswordTouched(false);
               setFormError(null);
               setIsAddOpen(true);
             }}
@@ -532,7 +538,7 @@ export const AdminTrainers: React.FC = () => {
             value={formName}
             onChange={(e) => {
               setFormName(e.target.value);
-              if (!formPassword) {
+              if (!passwordTouched) {
                 setFormPassword(generateAutoPassword(e.target.value));
               }
             }}
@@ -554,7 +560,10 @@ export const AdminTrainers: React.FC = () => {
               </label>
               <button
                 type="button"
-                onClick={() => setFormPassword(generateAutoPassword(formName))}
+                onClick={() => {
+                  setPasswordTouched(false);
+                  setFormPassword(generateAutoPassword(formName));
+                }}
                 className="text-[11px] font-bold text-violet-600 hover:underline flex items-center gap-1"
               >
                 <RefreshCw className="w-3 h-3" /> Auto Generate
@@ -564,7 +573,10 @@ export const AdminTrainers: React.FC = () => {
               required
               placeholder="e.g. anand123"
               value={formPassword}
-              onChange={(e) => setFormPassword(e.target.value)}
+              onChange={(e) => {
+                setPasswordTouched(true);
+                setFormPassword(e.target.value);
+              }}
               icon={<KeyRound className="w-4 h-4 text-violet-400" />}
               helperText="Give this password to the trainer to sign in."
             />

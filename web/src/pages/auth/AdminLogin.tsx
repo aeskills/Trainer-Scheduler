@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { ShieldCheck, KeyRound, Lock, ArrowRight, ShieldAlert } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
@@ -98,7 +98,32 @@ export const AdminLogin: React.FC = () => {
             </Button>
           </form>
 
-          <div className="mt-6 pt-5 border-t border-slate-800/80 text-center text-[11px] text-slate-500">
+          {/* Quick Demo Credentials */}
+          <div className="mt-4 p-3.5 rounded-2xl bg-violet-950/40 border border-violet-800/40 text-xs text-slate-300">
+            <div className="flex items-center justify-between mb-2">
+              <span className="font-semibold text-violet-300">Default Admin Credentials</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminId("admin");
+                  setAdminPass("7777");
+                  setError(null);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-medium text-[11px] cursor-pointer transition"
+              >
+                Auto-fill
+              </button>
+            </div>
+            <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+              <div className="flex items-center gap-3">
+                <span>ID: <strong className="text-violet-200">admin</strong></span>
+                <span>Password: <strong className="text-violet-200">7777</strong></span>
+              </div>
+              <Link to="/login" className="font-sans text-violet-400 hover:underline">Trainer Login &rarr;</Link>
+            </div>
+          </div>
+
+          <div className="mt-5 pt-4 border-t border-slate-800/80 text-center text-[11px] text-slate-500">
             <span>Unauthorized access attempts are monitored and logged.</span>
           </div>
         </div>

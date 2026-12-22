@@ -26,12 +26,22 @@ export function validateForSubmit(visit: Pick<Visit, "schools" | "photos" | "ado
       missing.push(`School ${i + 1}: Name required`);
     }
 
-    if (s.targetStudents === null || s.targetStudents === undefined || s.targetStudents <= 0) {
+    if (
+      s.targetStudents === null ||
+      s.targetStudents === undefined ||
+      !Number.isInteger(s.targetStudents) ||
+      s.targetStudents <= 0
+    ) {
       missing.push(`${label}: Target students number required`);
     }
 
-    if (s.trainedStudents === null || s.trainedStudents === undefined || s.trainedStudents < 0) {
-      missing.push(`${label}: Students trained count required`);
+    if (
+      s.trainedStudents === null ||
+      s.trainedStudents === undefined ||
+      !Number.isInteger(s.trainedStudents) ||
+      s.trainedStudents <= 0
+    ) {
+      missing.push(`${label}: Students trained today required (must be at least 1)`);
     }
 
     const photoList = visit.photos?.[s.id] || [];

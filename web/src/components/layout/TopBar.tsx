@@ -38,7 +38,7 @@ export const TopBar: React.FC = () => {
     <header className="sticky top-0 z-40 w-full border-b border-slate-200/80 dark:border-slate-800/80 glass">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
         {/* Logo and Brand */}
-        <Link to="/" className="flex items-center gap-2.5 group">
+        <Link to={role === "admin" ? "/admin" : "/"} className="flex items-center gap-2.5 group">
           <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-violet-600 to-indigo-600 flex items-center justify-center text-white font-bold text-xl shadow-md shadow-violet-500/25 group-hover:scale-105 transition-transform">
             T
           </div>
@@ -119,15 +119,17 @@ export const TopBar: React.FC = () => {
                       ))
                     )}
                   </div>
-                  <div className="p-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-center">
-                    <Link
-                      to="/notifications"
-                      onClick={() => setShowBellMenu(false)}
-                      className="text-xs font-medium text-violet-600 dark:text-violet-400 hover:underline"
-                    >
-                      View all notifications
-                    </Link>
-                  </div>
+                  {role !== "admin" && (
+                    <div className="p-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-center">
+                      <Link
+                        to="/notifications"
+                        onClick={() => setShowBellMenu(false)}
+                        className="text-xs font-medium text-violet-600 dark:text-violet-400 hover:underline"
+                      >
+                        View all notifications
+                      </Link>
+                    </div>
+                  )}
                 </div>
               </>
             )}

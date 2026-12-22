@@ -16,7 +16,7 @@ export function validateForSubmit(visit: Pick<Visit, "schools" | "photos" | "ado
     const label = s.name?.trim() || `School ${i + 1}`;
     if (!s.name?.trim()) missing.push(`School ${i + 1}: name`);
     if (!Number.isInteger(s.targetStudents) || (s.targetStudents ?? 0) <= 0) missing.push(`${label}: target students`);
-    if (!Number.isInteger(s.trainedStudents) || (s.trainedStudents ?? -1) < 0) missing.push(`${label}: students trained`);
+    if (!Number.isInteger(s.trainedStudents) || (s.trainedStudents ?? 0) <= 0) missing.push(`${label}: students trained`);
     if ((visit.photos?.[s.id]?.length ?? 0) < 1) missing.push(`${label}: at least 1 photo`);
     if (
       Number.isInteger(s.targetStudents) &&

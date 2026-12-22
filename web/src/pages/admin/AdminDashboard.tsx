@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { Users, CheckCircle2, Clock, XCircle, MapPin, Sparkles, TrendingUp, ArrowUpRight, BarChart3, Trophy, Calendar } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
@@ -33,38 +33,62 @@ export const AdminDashboard: React.FC = () => {
     load();
   }, []);
 
-  // Today's visit metrics
-  const todayVisits = visits.filter((v) => v.date === todayStr);
-  const todaySubmitted = todayVisits.filter((v) => v.status === "SUBMITTED").length;
-  const todayPlanned = todayVisits.filter((v) => v.status === "PLANNED").length;
-  const todayMissed = todayVisits.filter((v) => v.status === "MISSED").length;
+  // Today's visit metrics & chart datasets (memoized)
+  const {
+    todaySubmitted,
+    todayPlanned,
+    todayMissed,
+    pendingApprovalTrainers,
+    activeTrainers,
+    stateChartData,
+    statusPieData,
+  } = useMemo(() => {
+    let tSub = 0;
+    let tPlan = 0;
+    let tMiss = 0;
+    let allSub = 0;
+    let allPlan = 0;
+    let allMiss = 0;
 
-  const pendingApprovalTrainers = trainers.filter((t) => t.status === "Pending").length;
-  const activeTrainers = trainers.filter((t) => t.status === "Approved").length;
+    const stateCounts: Record<string, { state: string; submitted: number; planned: number; missed: number }> = {
+      UP: { state: "UP", submitted: 0, planned: 0, missed: 0 },
+      UK: { state: "UK", submitted: 0, planned: 0, missed: 0 },
+      Delhi: { state: "Delhi", submitted: 0, planned: 0, missed: 0 },
+    };
 
-  // State-wise visits chart data
-  const stateCounts: Record<string, { state: string; submitted: number; planned: number; missed: number }> = {
-    UP: { state: "UP", submitted: 0, planned: 0, missed: 0 },
-    UK: { state: "UK", submitted: 0, planned: 0, missed: 0 },
-    Delhi: { state: "Delhi", submitted: 0, planned: 0, missed: 0 },
-  };
+    for (const v of visits) {
+      const s = v.state || "UP";
+      if (!stateCounts[s]) stateCounts[s] = { state: s, submitted: 0, planned: 0, missed: 0 };
 
-  visits.forEach((v) => {
-    const s = v.state || "UP";
-    if (!stateCounts[s]) stateCounts[s] = { state: s, submitted: 0, planned: 0, missed: 0 };
-    if (v.status === "SUBMITTED") stateCounts[s].submitted += 1;
-    else if (v.status === "PLANNED") stateCounts[s].planned += 1;
-    else if (v.status === "MISSED") stateCounts[s].missed += 1;
-  });
+      if (v.status === "SUBMITTED") {
+        allSub += 1;
+        stateCounts[s].submitted += 1;
+        if (v.date === todayStr) tSub += 1;
+      } else if (v.status === "PLANNED") {
+        allPlan += 1;
+        stateCounts[s].planned += 1;
+        if (v.date === todayStr) tPlan += 1;
+      } else if (v.status === "MISSED") {
+        allMiss += 1;
+        stateCounts[s].missed += 1;
+        if (v.date === todayStr) tMiss += 1;
+      }
+    }
 
-  const stateChartData = Object.values(stateCounts);
-
-  // Status breakdown for Pie Chart
-  const statusPieData = [
-    { name: "Submitted", value: visits.filter((v) => v.status === "SUBMITTED").length, color: "#10B981" },
-    { name: "Planned", value: visits.filter((v) => v.status === "PLANNED").length, color: "#8B5CF6" },
-    { name: "Missed", value: visits.filter((v) => v.status === "MISSED").length, color: "#F43F5E" },
-  ];
+    return {
+      todaySubmitted: tSub,
+      todayPlanned: tPlan,
+      todayMissed: tMiss,
+      pendingApprovalTrainers: trainers.filter((t) => t.status === "Pending").length,
+      activeTrainers: trainers.filter((t) => t.status === "Approved").length,
+      stateChartData: Object.values(stateCounts),
+      statusPieData: [
+        { name: "Submitted", value: allSub, color: "#10B981" },
+        { name: "Planned", value: allPlan, color: "#8B5CF6" },
+        { name: "Missed", value: allMiss, color: "#F43F5E" },
+      ],
+    };
+  }, [visits, trainers, todayStr]);
 
   if (loading) {
     return (

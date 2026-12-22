@@ -13,7 +13,10 @@ import { db } from "../lib/firebase";
 import { AppNotification } from "../types";
 import { mockStore } from "../lib/mockStore";
 
-const isDemo = import.meta.env.VITE_DEMO_MODE === "true";
+const isDemo =
+  import.meta.env.VITE_DEMO_MODE === "true" ||
+  !import.meta.env.VITE_FIREBASE_API_KEY ||
+  import.meta.env.VITE_FIREBASE_API_KEY === "demo-api-key";
 
 export function subscribeToNotifications(userId: string, callback: (notifications: AppNotification[]) => void) {
   if (isDemo) {
@@ -42,11 +45,16 @@ export function subscribeToNotifications(userId: string, callback: (notification
 }
 
 export async function markNotificationAsRead(notificationId: string): Promise<void> {
+  if (isDemo) {
+    mockStore.markNotificationRead(notificationId);
+    return;
+  }
   const ref = doc(db, "notifications", notificationId);
   await updateDoc(ref, { read: true });
 }
 
 export async function saveUserFcmToken(userId: string, token: string): Promise<void> {
+  if (isDemo) return;
   const ref = doc(db, "users", userId);
   await updateDoc(ref, {
     fcmTokens: arrayUnion(token),

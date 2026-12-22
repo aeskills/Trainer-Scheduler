@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { format, addMonths, subMonths } from "date-fns";
 import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, Sparkles } from "lucide-react";
 import { DayCell } from "./DayCell";
@@ -22,27 +22,41 @@ export const MonthCalendar: React.FC<MonthCalendarProps> = ({
 }) => {
   const [currentMonth, setCurrentMonth] = useState<Date>(() => getNowInIST());
 
-  const days = getCalendarGrid(currentMonth);
+  const days = useMemo(() => getCalendarGrid(currentMonth), [currentMonth]);
 
-  // Index visits by date string
-  const visitsByDate: Record<string, Visit> = {};
-  visits.forEach((v) => {
-    visitsByDate[v.date] = v;
-  });
+  // Index visits by date string & compute monthly KPIs (memoized)
+  const { visitsByDate, submittedCount, plannedCount, missedCount, totalStudents } = useMemo(() => {
+    const byDate: Record<string, Visit> = {};
+    let sub = 0;
+    let plan = 0;
+    let miss = 0;
+    let students = 0;
+    const targetYear = currentMonth.getFullYear();
+    const targetMonth = currentMonth.getMonth() + 1;
 
-  // Calculate current month statistics
-  const currentMonthVisits = visits.filter((v) => {
-    const [y, m] = v.date.split("-").map(Number);
-    return y === currentMonth.getFullYear() && m === currentMonth.getMonth() + 1;
-  });
+    for (const v of visits) {
+      byDate[v.date] = v;
+      const [y, m] = v.date.split("-").map(Number);
+      if (y === targetYear && m === targetMonth) {
+        if (v.status === "SUBMITTED") sub += 1;
+        else if (v.status === "PLANNED") plan += 1;
+        else if (v.status === "MISSED") miss += 1;
+        if (v.schools) {
+          for (const s of v.schools) {
+            students += s.trainedStudents || 0;
+          }
+        }
+      }
+    }
 
-  const submittedCount = currentMonthVisits.filter((v) => v.status === "SUBMITTED").length;
-  const plannedCount = currentMonthVisits.filter((v) => v.status === "PLANNED").length;
-  const missedCount = currentMonthVisits.filter((v) => v.status === "MISSED").length;
-
-  const totalStudents = currentMonthVisits.reduce((acc, v) => {
-    return acc + (v.schools?.reduce((sAcc, s) => sAcc + (s.trainedStudents || 0), 0) || 0);
-  }, 0);
+    return {
+      visitsByDate: byDate,
+      submittedCount: sub,
+      plannedCount: plan,
+      missedCount: miss,
+      totalStudents: students,
+    };
+  }, [visits, currentMonth]);
 
   const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 

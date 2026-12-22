@@ -7,7 +7,10 @@ import { logout as apiLogout } from "../services/authApi";
 
 import { mockStore } from "../lib/mockStore";
 
-const isDemo = import.meta.env.VITE_DEMO_MODE === "true";
+const isDemo =
+  import.meta.env.VITE_DEMO_MODE === "true" ||
+  !import.meta.env.VITE_FIREBASE_API_KEY ||
+  import.meta.env.VITE_FIREBASE_API_KEY === "demo-api-key";
 
 interface AuthContextValue {
   firebaseUser: User | null;
@@ -39,8 +42,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     if (isDemo) {
+      let lastSig = "__init__";
+
       const updateFromMock = () => {
         const u = mockStore.getCurrentUser();
+        const sig = u
+          ? `${u.uid}|${u.email}|${u.name}|${u.role}|${u.status}|${u.state}|${u.phone || ""}`
+          : "null";
+        if (sig === lastSig) return;
+        lastSig = sig;
+
         if (u) {
           setFirebaseUser({ uid: u.uid, email: u.email } as any);
           setAppUser(u);

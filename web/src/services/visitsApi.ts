@@ -14,9 +14,13 @@ import { auth, db, functions } from "../lib/firebase";
 import { Photo, School, Visit } from "../types";
 import { compressImage } from "../lib/imageCompress";
 import { mockStore } from "../lib/mockStore";
+import { validateForSubmit } from "../lib/visitValidation";
 import { formatISTDate, getNowInIST, dateKeyFromStr } from "../lib/dates";
 
-const isDemo = import.meta.env.VITE_DEMO_MODE === "true";
+const isDemo =
+  import.meta.env.VITE_DEMO_MODE === "true" ||
+  !import.meta.env.VITE_FIREBASE_API_KEY ||
+  import.meta.env.VITE_FIREBASE_API_KEY === "demo-api-key";
 
 /** Realtime listener for a trainer's visits in a given month range */
 export function subscribeToMonthVisits(
@@ -341,9 +345,17 @@ export async function deletePhotoCallable(visitId: string, schoolId: string, pho
   await fn({ visitId, schoolId, photoId });
 }
 
-/** Submit visit: locks the day, marks SUBMITTED */
+/** Submit visit: validates all required fields, then locks the day as SUBMITTED */
 export async function submitVisitCallable(visitId: string): Promise<void> {
   if (isDemo) {
+    const visit = mockStore.getVisit(visitId);
+    if (!visit) {
+      throw new Error("Visit not found. Please save your plan first.");
+    }
+    const check = validateForSubmit(visit);
+    if (!check.ok) {
+      throw new Error(`Still missing: ${check.missing.join(", ")}`);
+    }
     mockStore.saveVisit({
       id: visitId,
       status: "SUBMITTED",

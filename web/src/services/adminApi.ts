@@ -12,12 +12,14 @@ import {
   limit,
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
-import * as XLSX from "xlsx";
 import { db, functions } from "../lib/firebase";
 import { ActivityLog, AppSettings, AppUser, EmailLog, Visit } from "../types";
 import { mockStore } from "../lib/mockStore";
 
-const isDemo = import.meta.env.VITE_DEMO_MODE === "true";
+const isDemo =
+  import.meta.env.VITE_DEMO_MODE === "true" ||
+  !import.meta.env.VITE_FIREBASE_API_KEY ||
+  import.meta.env.VITE_FIREBASE_API_KEY === "demo-api-key";
 
 export const getAppSettings = async (): Promise<AppSettings> => {
   if (isDemo) return mockStore.getSettings();
@@ -201,9 +203,10 @@ export const triggerManualJob = async (job: "reminders" | "missed"): Promise<any
 };
 
 /**
- * Export visits data into Excel (.xlsx) or CSV
+ * Export visits data into Excel (.xlsx) or CSV (lazy-loads SheetJS on demand)
  */
-export const exportVisitsToSpreadsheet = (visits: Visit[], formatType: "xlsx" | "csv" = "xlsx") => {
+export const exportVisitsToSpreadsheet = async (visits: Visit[], formatType: "xlsx" | "csv" = "xlsx") => {
+  const XLSX = await import("xlsx");
   const rows: any[] = [];
 
   visits.forEach((v) => {

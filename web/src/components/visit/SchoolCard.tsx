@@ -268,12 +268,14 @@ export const SchoolCard: React.FC<SchoolCardProps> = ({
             min={1}
             placeholder="e.g. 50"
             disabled={isReadOnly}
-            value={school.targetStudents === null ? "" : school.targetStudents}
-            onChange={(e) =>
+            value={school.targetStudents === null || Number.isNaN(school.targetStudents) ? "" : school.targetStudents}
+            onChange={(e) => {
+              const raw = e.target.value;
+              const parsed = raw === "" ? null : parseInt(raw, 10);
               onUpdateSchool({
-                targetStudents: e.target.value === "" ? null : parseInt(e.target.value, 10),
-              })
-            }
+                targetStudents: parsed !== null && Number.isFinite(parsed) ? parsed : null,
+              });
+            }}
           />
         </div>
 
@@ -281,14 +283,21 @@ export const SchoolCard: React.FC<SchoolCardProps> = ({
           <Input
             label="Students Trained Today"
             type="number"
-            min={0}
-            placeholder="Filled after visit"
+            min={1}
+            placeholder="Filled after visit (≥ 1)"
             disabled={isReadOnly}
-            value={school.trainedStudents === null ? "" : school.trainedStudents}
-            onChange={(e) =>
+            value={school.trainedStudents === null || Number.isNaN(school.trainedStudents) ? "" : school.trainedStudents}
+            onChange={(e) => {
+              const raw = e.target.value;
+              const parsed = raw === "" ? null : parseInt(raw, 10);
               onUpdateSchool({
-                trainedStudents: e.target.value === "" ? null : parseInt(e.target.value, 10),
-              })
+                trainedStudents: parsed !== null && Number.isFinite(parsed) ? parsed : null,
+              });
+            }}
+            error={
+              !isReadOnly && school.trainedStudents !== null && school.trainedStudents <= 0
+                ? "Must be at least 1 trained student to submit day's work"
+                : undefined
             }
             helperText={
               isTrainedExceedingTarget ? "⚠️ Trained exceeds target students" : undefined

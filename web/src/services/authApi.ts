@@ -4,7 +4,10 @@ import { auth, functions } from "../lib/firebase";
 import { mockStore } from "../lib/mockStore";
 import { AppUser } from "../types";
 
-const isDemo = import.meta.env.VITE_DEMO_MODE === "true";
+const isDemo =
+  import.meta.env.VITE_DEMO_MODE === "true" ||
+  !import.meta.env.VITE_FIREBASE_API_KEY ||
+  import.meta.env.VITE_FIREBASE_API_KEY === "demo-api-key";
 
 export interface RequestOtpResponse {
   ok: boolean;
@@ -25,22 +28,24 @@ export const requestOtp = async (email: string, purpose: "login" | "register" = 
   // If logging in, verify trainer account exists first
   if (purpose === "login") {
     let users = mockStore.getUsers();
-    let matched = users.find((u) => (u.email && u.email.trim().toLowerCase() === cleanEmail));
+    let matched = users.find((u) => u.email && u.email.trim().toLowerCase() === cleanEmail);
     if (!matched) {
       const prefix = cleanEmail.split("@")[0].toLowerCase();
-      matched = users.find((u) => (u.name && u.name.trim().toLowerCase() === prefix) || (u.uid && u.uid.includes(prefix)));
+      matched = users.find(
+        (u) =>
+          (u.name && u.name.trim().toLowerCase() === prefix) ||
+          (u.uid && u.uid.includes(prefix))
+      );
     }
     if (!matched && typeof window !== "undefined") {
       try {
-        const raw = localStorage.getItem("tp_mock_store_v7") || localStorage.getItem("tp_mock_store_v6");
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && Array.isArray(parsed.users)) {
-            matched = parsed.users.find((u: any) =>
-              (u.email && u.email.trim().toLowerCase() === cleanEmail) ||
-              (u.name && u.name.trim().toLowerCase() === cleanEmail)
-            );
-            if (matched) mockStore.saveUser(matched);
+        const resp = await fetch("/api/custom-trainers");
+        if (resp.ok) {
+          const list = await resp.json();
+          if (Array.isArray(list) && list.length > 0) {
+            mockStore.mergeUsers(list);
+            users = mockStore.getUsers();
+            matched = users.find((u) => u.email && u.email.trim().toLowerCase() === cleanEmail);
           }
         }
       } catch {}
@@ -133,26 +138,6 @@ export const loginTrainerWithPassword = async (emailOrId: string, pass: string):
     (u.name && u.name.trim().toLowerCase() === cleanInput)
   );
 
-  // Direct storage fallback
-  if (!matched && typeof window !== "undefined") {
-    try {
-      const raw = localStorage.getItem("tp_mock_store_v7") || localStorage.getItem("tp_mock_store_v6");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.users)) {
-          matched = parsed.users.find((u: any) =>
-            (u.email && u.email.trim().toLowerCase() === cleanInput) ||
-            (u.uid && u.uid.trim().toLowerCase() === cleanInput) ||
-            (u.name && u.name.trim().toLowerCase() === cleanInput)
-          );
-          if (matched) {
-            mockStore.saveUser(matched);
-          }
-        }
-      }
-    } catch {}
-  }
-
   // Server-persisted custom trainers fallback (supports cross-origin, incognito, new tabs, and fresh sessions)
   if (!matched && typeof window !== "undefined") {
     try {
@@ -160,9 +145,7 @@ export const loginTrainerWithPassword = async (emailOrId: string, pass: string):
       if (resp.ok) {
         const list = await resp.json();
         if (Array.isArray(list) && list.length > 0) {
-          for (const item of list) {
-            mockStore.saveUser(item);
-          }
+          mockStore.mergeUsers(list);
           users = mockStore.getUsers();
           matched = users.find((u) =>
             (u.email && u.email.trim().toLowerCase() === cleanInput) ||
@@ -231,9 +214,7 @@ export const verifyOtp = async (email: string, code: string): Promise<VerifyOtpR
         if (resp.ok) {
           const list = await resp.json();
           if (Array.isArray(list) && list.length > 0) {
-            for (const item of list) {
-              mockStore.saveUser(item);
-            }
+            mockStore.mergeUsers(list);
             users = mockStore.getUsers();
             matched = users.find((u) => u.email && u.email.trim().toLowerCase() === cleanEmail);
             if (!matched) {

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Mail, Lock, ArrowRight, Eye, EyeOff, KeyRound, ShieldCheck, RefreshCw } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
@@ -152,8 +152,8 @@ export const Login: React.FC = () => {
               {authMode === "password"
                 ? "Enter your assigned Email / ID and Password to sign in."
                 : otpStep === 1
-                ? "Enter your registered Gmail address to receive an OTP code."
-                : `Enter the 6-digit OTP code sent to ${email}`}
+                  ? "Enter your registered Gmail address to receive an OTP code."
+                  : `Enter the 6-digit OTP code sent to ${email}`}
             </p>
           </div>
 
@@ -344,7 +344,57 @@ export const Login: React.FC = () => {
             </Button>
           )}
 
-          <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800 text-center text-xs text-slate-400 dark:text-slate-500">
+          {/* Quick Demo Test Accounts */}
+          <div className="mt-5 p-3.5 rounded-xl bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-900/60 text-xs text-slate-700 dark:text-slate-300">
+            <p className="font-semibold text-violet-900 dark:text-violet-300 mb-2 flex items-center justify-between">
+              <span>Quick Test Accounts</span>
+              <span className="text-[10px] text-violet-600 dark:text-violet-400 font-normal">Click to auto-fill</span>
+            </p>
+            <div className="grid grid-cols-3 gap-1.5 mb-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("password");
+                  setEmail("anirudh@gmail.com");
+                  setPassword("anirudh123");
+                  setError(null);
+                }}
+                className="px-2 py-1.5 text-center rounded-lg bg-white dark:bg-slate-800 border border-violet-200 dark:border-violet-800 hover:border-violet-500 font-medium text-[11px] transition shadow-xs cursor-pointer"
+              >
+                Anirudh (UP)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("password");
+                  setEmail("sachin@gmail.com");
+                  setPassword("sachin123");
+                  setError(null);
+                }}
+                className="px-2 py-1.5 text-center rounded-lg bg-white dark:bg-slate-800 border border-violet-200 dark:border-violet-800 hover:border-violet-500 font-medium text-[11px] transition shadow-xs cursor-pointer"
+              >
+                Sachin (Delhi)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("password");
+                  setEmail("ritika@gmail.com");
+                  setPassword("ritika123");
+                  setError(null);
+                }}
+                className="px-2 py-1.5 text-center rounded-lg bg-white dark:bg-slate-800 border border-violet-200 dark:border-violet-800 hover:border-violet-500 font-medium text-[11px] transition shadow-xs cursor-pointer"
+              >
+                Ritika (UK)
+              </button>
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-violet-100 dark:border-violet-900/40">
+              <span>Default password: <code className="bg-violet-100/70 dark:bg-slate-800 px-1 py-0.5 rounded text-violet-700 dark:text-violet-300 font-mono">trainer123</code></span>
+              <Link to="/admin/login" className="text-violet-600 dark:text-violet-400 hover:underline font-semibold">Admin Login &rarr;</Link>
+            </div>
+          </div>
+
+          <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 text-center text-xs text-slate-400 dark:text-slate-500">
             <span>Credentials are issued and managed by your system administrator.</span>
           </div>
         </div>

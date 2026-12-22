@@ -52,12 +52,14 @@ export const AdminCalendar: React.FC = () => {
   const [planTarget, setPlanTarget] = useState<number>(45);
   const [submittingPlan, setSubmittingPlan] = useState<boolean>(false);
 
-  // Load all trainers
+  // Load all trainers & settings ONCE on mount (never reload on dropdown change)
   useEffect(() => {
+    let mounted = true;
     async function load() {
       setLoadingTrainers(true);
       try {
         const [list, s] = await Promise.all([fetchAllTrainers(), getAppSettings()]);
+        if (!mounted) return;
         setTrainers(list);
         setSettings(s);
 
@@ -65,17 +67,27 @@ export const AdminCalendar: React.FC = () => {
         if (urlTrainer && list.some((t) => t.uid === urlTrainer)) {
           setSelectedTrainerId(urlTrainer);
         } else if (list.length > 0) {
-          setSelectedTrainerId(list[0].uid);
+          setSelectedTrainerId((prev) => prev || list[0].uid);
         }
       } catch (err) {
         console.error("Error loading trainers:", err);
       } finally {
-        setLoadingTrainers(false);
+        if (mounted) setLoadingTrainers(false);
       }
     }
     load();
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
-  }, [searchParams]);
+  // Keep selectedTrainerId synced if navigated with ?trainerId= without refetching trainers
+  useEffect(() => {
+    const urlTrainer = searchParams.get("trainerId");
+    if (urlTrainer && trainers.some((t) => t.uid === urlTrainer) && urlTrainer !== selectedTrainerId) {
+      setSelectedTrainerId(urlTrainer);
+    }
+  }, [searchParams, trainers]);
 
   // Subscribe to selected trainer's visits in a wide 2-year window
   useEffect(() => {

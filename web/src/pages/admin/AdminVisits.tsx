@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { FileText, Search, Plus, Filter, Edit, Trash2, Calendar, MapPin, Eye, ExternalLink } from "lucide-react";
 import {
@@ -18,6 +18,7 @@ import { Skeleton } from "../../components/ui/Skeleton";
 export const AdminVisits: React.FC = () => {
   const [searchParams] = useSearchParams();
   const initialStatus = searchParams.get("status") || "ALL";
+  const initialTrainer = searchParams.get("trainerId") || "ALL";
 
   const [visits, setVisits] = useState<Visit[]>([]);
   const [trainers, setTrainers] = useState<AppUser[]>([]);
@@ -26,7 +27,7 @@ export const AdminVisits: React.FC = () => {
   // Filters
   const [statusFilter, setStatusFilter] = useState<string>(initialStatus);
   const [stateFilter, setStateFilter] = useState<string>("ALL");
-  const [trainerFilter, setTrainerFilter] = useState<string>("ALL");
+  const [trainerFilter, setTrainerFilter] = useState<string>(initialTrainer);
 
   // Edit / Override Modal
   const [isEditOpen, setIsEditOpen] = useState<boolean>(false);
@@ -136,12 +137,14 @@ export const AdminVisits: React.FC = () => {
     }
   };
 
-  const filteredVisits = visits.filter((v) => {
-    const matchesStatus = statusFilter === "ALL" || v.status === statusFilter;
-    const matchesState = stateFilter === "ALL" || v.state === stateFilter;
-    const matchesTrainer = trainerFilter === "ALL" || v.trainerId === trainerFilter;
-    return matchesStatus && matchesState && matchesTrainer;
-  });
+  const filteredVisits = useMemo(() => {
+    return visits.filter((v) => {
+      const matchesStatus = statusFilter === "ALL" || v.status === statusFilter;
+      const matchesState = stateFilter === "ALL" || v.state === stateFilter;
+      const matchesTrainer = trainerFilter === "ALL" || v.trainerId === trainerFilter;
+      return matchesStatus && matchesState && matchesTrainer;
+    });
+  }, [visits, statusFilter, stateFilter, trainerFilter]);
 
   return (
     <div className="flex flex-col gap-6 animate-fadeIn">

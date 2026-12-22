@@ -53,7 +53,6 @@ import {
   StateAnalytics,
 } from "../../lib/analytics";
 import { DEFAULT_SETTINGS } from "../../lib/trainersData";
-import * as XLSX from "xlsx";
 
 type TabMode = "overall" | "statewise" | "trainer" | "leaderboard";
 type DateFilter = "7d" | "14d" | "30d" | "all";
@@ -73,7 +72,9 @@ export const AdminPerformance: React.FC = () => {
   const [selectedState, setSelectedState] = useState<string>("ALL");
   const [trainerSearchQuery, setTrainerSearchQuery] = useState<string>("");
 
+  // Load trainers and visits ONCE on mount (never re-fetch on tab/trainer param changes)
   useEffect(() => {
+    let mounted = true;
     async function loadData() {
       setLoading(true);
       try {
@@ -81,25 +82,40 @@ export const AdminPerformance: React.FC = () => {
           fetchAllTrainers(),
           fetchVisitsWithFilter({ maxLimit: 500 }),
         ]);
+        if (!mounted) return;
         setTrainers(trainerList);
         setVisits(visitList);
 
-        // Set default selected trainer
         const urlTrainer = searchParams.get("trainerId");
         if (urlTrainer && trainerList.some((t) => t.uid === urlTrainer)) {
           setSelectedTrainerId(urlTrainer);
           setActiveTab("trainer");
         } else if (trainerList.length > 0) {
-          setSelectedTrainerId(trainerList[0].uid);
+          setSelectedTrainerId((prev) => prev || trainerList[0].uid);
         }
       } catch (err) {
         console.error("Failed to load performance data:", err);
       } finally {
-        setLoading(false);
+        if (mounted) setLoading(false);
       }
     }
     loadData();
-  }, [searchParams]);
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Sync URL query params to tab/selected trainer instantaneously without re-fetching
+  useEffect(() => {
+    const urlTab = searchParams.get("tab") as TabMode | null;
+    if (urlTab && ["overall", "statewise", "trainer", "leaderboard"].includes(urlTab)) {
+      setActiveTab(urlTab);
+    }
+    const urlTrainer = searchParams.get("trainerId");
+    if (urlTrainer && trainers.some((t) => t.uid === urlTrainer)) {
+      setSelectedTrainerId(urlTrainer);
+    }
+  }, [searchParams, trainers]);
 
   // Filter visits by date range
   const filteredVisits = useMemo(() => {
@@ -156,8 +172,9 @@ export const AdminPerformance: React.FC = () => {
     });
   }, [scorecards, selectedState, trainerSearchQuery]);
 
-  // Export full report to spreadsheet
-  const handleExportPerformance = () => {
+  // Export full report to spreadsheet (lazy-loads SheetJS only on click)
+  const handleExportPerformance = async () => {
+    const XLSX = await import("xlsx");
     const summaryRows = scorecards.map((sc, idx) => ({
       Rank: idx + 1,
       "Trainer Name": sc.trainerName,

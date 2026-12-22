@@ -239,11 +239,18 @@ function localMailPlugin() {
             }
           });
         } else if (req.url === "/api/custom-trainers") {
-          const filePath = path.resolve(__dirname, "src/lib/customTrainers.json");
+          // Persist runtime custom trainers outside src/ so adding/editing trainers NEVER triggers a Vite HMR reload storm
+          const dataDir = path.resolve(__dirname, ".data");
+          const filePath = path.resolve(dataDir, "customTrainers.json");
+          const seedPath = path.resolve(__dirname, "src/lib/customTrainers.json");
+
           const readCustomTrainers = () => {
             try {
               if (fs.existsSync(filePath)) {
                 return JSON.parse(fs.readFileSync(filePath, "utf-8") || "[]");
+              }
+              if (fs.existsSync(seedPath)) {
+                return JSON.parse(fs.readFileSync(seedPath, "utf-8") || "[]");
               }
             } catch {}
             return [];
@@ -251,6 +258,9 @@ function localMailPlugin() {
 
           const writeCustomTrainers = (data: any[]) => {
             try {
+              if (!fs.existsSync(dataDir)) {
+                fs.mkdirSync(dataDir, { recursive: true });
+              }
               fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf-8");
             } catch (err) {
               console.error("Failed to write customTrainers.json:", err);
@@ -365,12 +375,12 @@ export default defineConfig({
         theme_color: "#6D28D9",
         categories: ["productivity", "education"],
         icons: [
-          { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
-          { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
-          { src: "/icons/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+          { src: "./icons/icon-192.png", sizes: "192x192", type: "image/png" },
+          { src: "./icons/icon-512.png", sizes: "512x512", type: "image/png" },
+          { src: "./icons/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
         ],
         shortcuts: [
-          { name: "Today's visit", short_name: "Today", url: "/today", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
+          { name: "Today's visit", short_name: "Today", url: "./today", icons: [{ src: "./icons/icon-192.png", sizes: "192x192" }] },
         ],
       },
       devOptions: { enabled: false, type: "module" },
@@ -379,7 +389,13 @@ export default defineConfig({
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
-  server: { port: 5173, host: true },
+  server: {
+    port: 5173,
+    host: true,
+    watch: {
+      ignored: ["**/.data/**", "**/src/lib/customTrainers.json"],
+    },
+  },
   build: {
     target: "es2020",
     rollupOptions: {
@@ -388,6 +404,8 @@ export default defineConfig({
           react: ["react", "react-dom", "react-router-dom"],
           firebase: ["firebase/app", "firebase/auth", "firebase/firestore", "firebase/functions"],
           motion: ["framer-motion"],
+          charts: ["recharts"],
+          xlsx: ["xlsx"],
         },
       },
     },
