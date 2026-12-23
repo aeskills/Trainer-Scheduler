@@ -66,6 +66,17 @@ describe("Admin-issued trainer credentials & password login", () => {
     expect(trainerRes.name).toBe("Priya Verma");
   });
 
+  it("lets bundled trainers Ashish Dokwal and Sumit log in directly on fresh live browsers", async () => {
+    const { loginTrainerWithPassword } = await import("../../services/authApi");
+    const ashish = await loginTrainerWithPassword("ashishdokwal2001@gmail.com", "ashish777");
+    expect(ashish.status).toBe("ok");
+    expect(ashish.name).toBe("Ashish Dokwal");
+
+    const sumit = await loginTrainerWithPassword("sumit2000@gmail.com", "trainer123");
+    expect(sumit.status).toBe("ok");
+    expect(sumit.name).toBe("Sumit");
+  });
+
   it("rejects deactivated or pending trainers cleanly", async () => {
     const { loginTrainerWithPassword } = await import("../../services/authApi");
     const { adminCreateUserCallable } = await import("../../services/adminApi");

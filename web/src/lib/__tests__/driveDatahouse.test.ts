@@ -45,8 +45,8 @@ describe("Trainer Scheduler Portal Datahouse – Drive hierarchy, naming, dynami
     expect(normalizeStateName("goa")).toBe("Goa");
     expect(normalizeStateName("madhya pradesh")).toBe("Madhya Pradesh");
 
-    const merged = collectAvailableStates(["Uttar Pradesh", "Delhi"], ["Goa", "Rajasthan"]);
-    expect(merged).toEqual(["Uttar Pradesh", "Delhi", "Uttarakhand", "Goa", "Rajasthan"]);
+    const merged = collectAvailableStates(["Uttar Pradesh", "Delhi"], ["Goa", "Maharashtra"]);
+    expect(merged).toEqual(["Uttar Pradesh", "Delhi", "Uttarakhand", "Goa", "Rajasthan", "Maharashtra"]);
   });
 
   it("formats Date folders strictly as DD/MM/YYYY and builds unambiguous multi-school filenames", () => {

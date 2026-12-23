@@ -8,9 +8,9 @@ import {
   normalizeStateName,
 } from "./driveConfig";
 
-// Bumped key for clean fresh start (no fake November / pre-Dec-23 seed visits)
-const STORAGE_KEY = "tp_mock_store_v8_fresh";
-const LEGACY_KEYS = ["tp_mock_store_v7", "tp_mock_store_v6"];
+// Bumped key so live browsers cleanly load the synced 4-trainer roster (purging deleted sample trainers)
+const STORAGE_KEY = "tp_mock_store_v9_roster";
+const LEGACY_KEYS = ["tp_mock_store_v8_fresh", "tp_mock_store_v7", "tp_mock_store_v6"];
 
 interface MockState {
   users: AppUser[];

@@ -24,6 +24,7 @@ export const DEFAULT_STATES: string[] = [
   "Delhi",
   "Uttarakhand",
   "Goa",
+  "Rajasthan",
 ];
 
 /** Canonical state alias map so legacy codes ("UP", "UK") and typos normalize cleanly */

@@ -90,10 +90,10 @@ describe("Weekly Reality-Check Excel parsing, filename week detection & unified 
         adobeGalleryDone: true,
       },
       {
-        id: "trainer_sachin_2026-12-28",
-        trainerId: "trainer_sachin",
-        trainerName: "Sachin",
-        state: "Delhi",
+        id: "u_sumit2000_gmail_com_2026-12-28",
+        trainerId: "u_sumit2000_gmail_com",
+        trainerName: "Sumit",
+        state: "Rajasthan",
         date: "2026-12-28",
         dateKey: 20261228,
         status: "SUBMITTED",
@@ -115,7 +115,7 @@ describe("Weekly Reality-Check Excel parsing, filename week detection & unified 
         ["29/12/2026", "PM Shri Primary", 50, 45, "Yes", "Yes"],
         ["TOTAL", "2/6 days", 100, 95, "", ""],
       ],
-      Sachin: [
+      Sumit: [
         headers,
         ["28/12/2026", "CM Shri School", 60, 30, "Yes", "No"],
       ],
@@ -142,16 +142,16 @@ describe("Weekly Reality-Check Excel parsing, filename week detection & unified 
     expect(anirudh.proofCompliancePct).toBe(100);
     expect(anirudh.grade).toBe("A+");
 
-    const sachin = batch.trainers["trainer_sachin"];
-    expect(sachin.committedTarget).toBe(60);
-    expect(sachin.claimedTrained).toBe(60); // cross-referenced automatically from liveVisits!
-    expect(sachin.verifiedTrained).toBe(30);
-    expect(sachin.claimVariance).toBe(-30);
-    expect(sachin.targetAchievedPct).toBe(50);
-    expect(sachin.proofCompliancePct).toBe(0); // Exit Image was "No"
-    expect(sachin.reportingAccuracyPct).toBe(50);
-    expect(sachin.flaggedRows).toBe(1);
-    expect(sachin.grade).toBe("C");
+    const sumit = batch.trainers["u_sumit2000_gmail_com"];
+    expect(sumit.committedTarget).toBe(60);
+    expect(sumit.claimedTrained).toBe(60); // cross-referenced automatically from liveVisits!
+    expect(sumit.verifiedTrained).toBe(30);
+    expect(sumit.claimVariance).toBe(-30);
+    expect(sumit.targetAchievedPct).toBe(50);
+    expect(sumit.proofCompliancePct).toBe(0); // Exit Image was "No"
+    expect(sumit.reportingAccuracyPct).toBe(50);
+    expect(sumit.flaggedRows).toBe(1);
+    expect(sumit.grade).toBe("C");
   });
 
   it("merges verified Excel for Week 1 while preserving live day-by-day increments for Week 2, then upgrades Week 2 on Week 2 upload", async () => {

@@ -40,7 +40,9 @@ describe("mockStore stability, fresh start, and visit persistence", () => {
     await mockStore.ready();
     expect(mockStore.getAllVisits()).toHaveLength(0);
     expect(mockStore.getVisitsForTrainer("trainer_anirudh")).toHaveLength(0);
-    expect(mockStore.getTrainers().length).toBeGreaterThanOrEqual(9);
+    const trainerNames = mockStore.getTrainers().map((t) => t.name);
+    expect(trainerNames).toEqual(expect.arrayContaining(["Anirudh", "Ashish Dokwal", "Test", "Sumit"]));
+    expect(mockStore.getTrainers()).toHaveLength(4);
   });
 
   it("never triggers recursive listener loops when listeners call getCurrentUser / getTrainers / getUsers", async () => {

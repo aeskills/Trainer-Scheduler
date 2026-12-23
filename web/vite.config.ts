@@ -320,7 +320,10 @@ function localDevApiPlugin() {
               if (!fs.existsSync(dataDir)) {
                 fs.mkdirSync(dataDir, { recursive: true });
               }
-              fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf-8");
+              const json = JSON.stringify(data, null, 2);
+              fs.writeFileSync(filePath, json, "utf-8");
+              // Also keep src/lib/customTrainers.json synced (ignored by Vite HMR watcher) so localhost trainers deploy cleanly to GitHub Pages
+              fs.writeFileSync(seedPath, json, "utf-8");
             } catch (err) {
               console.error("Failed to write customTrainers.json:", err);
             }

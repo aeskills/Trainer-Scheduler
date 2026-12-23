@@ -64,12 +64,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
     Delhi: DEFAULT_ADOBE_GALLERY,
     Uttarakhand: DEFAULT_ADOBE_GALLERY,
     Goa: DEFAULT_ADOBE_GALLERY,
+    Rajasthan: DEFAULT_ADOBE_GALLERY,
   },
   driveLinks: {
     "Uttar Pradesh": "https://drive.google.com/drive/folders/1d-MH3OUL3JJFS_cRO-p1GRQO2OkxxX9k",
     Delhi: "https://drive.google.com/drive/folders/1p50asc5VcIM-unvA3HODwaBoDPAeRZ-0",
     Uttarakhand: DATAHOUSE_ROOT_FOLDER_URL,
     Goa: DATAHOUSE_ROOT_FOLDER_URL,
+    Rajasthan: "https://drive.google.com/drive/folders/1tMWZpig8V6T2mHgVFAU-m-51Hqzpi1V4",
   },
   activitySheetLinks: {
     Delhi: "https://docs.google.com/spreadsheets/d/1DLLKjvoUoo0DO45w3EZJGMBQfJfUztDY4W8tfNnr2uw/edit?usp=sharing",
