@@ -8,7 +8,6 @@ import { formatISTDate, getNowInIST } from "./lib/dates";
 // Lazy-loaded pages for fast initial bundle
 const Login = lazy(() => import("./pages/auth/Login").then((m) => ({ default: m.Login })));
 const AdminLogin = lazy(() => import("./pages/auth/AdminLogin").then((m) => ({ default: m.AdminLogin })));
-const Register = lazy(() => import("./pages/auth/Register").then((m) => ({ default: m.Register })));
 const PendingApproval = lazy(() => import("./pages/auth/PendingApproval").then((m) => ({ default: m.PendingApproval })));
 
 const CalendarPage = lazy(() => import("./pages/trainer/CalendarPage").then((m) => ({ default: m.CalendarPage })));

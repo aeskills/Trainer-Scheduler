@@ -1,23 +1,18 @@
 import React, { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Mail, Lock, ArrowRight, Eye, EyeOff, KeyRound, ShieldCheck, RefreshCw } from "lucide-react";
+import { Mail, Lock, ArrowRight, Eye, EyeOff } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
-import { loginTrainerWithPassword, requestOtp, verifyOtp } from "../../services/authApi";
+import { loginTrainerWithPassword } from "../../services/authApi";
 import { useAuth } from "../../hooks/useAuth";
 
 export const Login: React.FC = () => {
   const navigate = useNavigate();
   const { firebaseUser, role, isApproved } = useAuth();
 
-  const [authMode, setAuthMode] = useState<"password" | "otp">("password");
   const [email, setEmail] = useState<string>("");
   const [password, setPassword] = useState<string>("");
   const [showPassword, setShowPassword] = useState<boolean>(false);
-  const [otpStep, setOtpStep] = useState<1 | 2>(1);
-  const [otp, setOtp] = useState<string>("");
-  const [resendTimer, setResendTimer] = useState<number>(0);
-  const [otpInfo, setOtpInfo] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,16 +29,6 @@ export const Login: React.FC = () => {
     }
   }, [firebaseUser, role, isApproved, navigate]);
 
-  // Resend countdown timer
-  useEffect(() => {
-    if (resendTimer <= 0) return;
-    const interval = setInterval(() => {
-      setResendTimer((prev) => Math.max(0, prev - 1));
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [resendTimer]);
-
-  // Handle password login
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanEmail = email.trim();
@@ -59,68 +44,7 @@ export const Login: React.FC = () => {
         navigate("/", { replace: true });
       }
     } catch (err: any) {
-      setError(err.message || "Invalid credentials. Please verify your Email and Password.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Step 1: Send OTP code
-  const handleSendOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail) return;
-
-    setError(null);
-    setOtpInfo(null);
-    setLoading(true);
-
-    try {
-      const res = await requestOtp(cleanEmail, "login");
-      setOtpStep(2);
-      setResendTimer(res.resendAfter || 30);
-      setOtpInfo(res.message || `OTP sent to ${cleanEmail}`);
-    } catch (err: any) {
-      setError(err.message || "Failed to send OTP. Please check your email.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Step 2: Verify OTP
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanOtp = otp.trim();
-    if (!cleanEmail || cleanOtp.length < 6) return;
-
-    setError(null);
-    setLoading(true);
-
-    try {
-      const res = await verifyOtp(cleanEmail, cleanOtp);
-      if (res.status === "ok") {
-        navigate("/", { replace: true });
-      } else {
-        navigate("/pending", { replace: true });
-      }
-    } catch (err: any) {
-      setError(err.message || "Invalid or expired OTP code.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleResendOtp = async () => {
-    if (resendTimer > 0) return;
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await requestOtp(email.trim().toLowerCase(), "login");
-      setResendTimer(res.resendAfter || 30);
-      setOtpInfo(res.message || "New OTP has been sent!");
-    } catch (err: any) {
-      setError(err.message || "Failed to resend OTP.");
+      setError(err.message || "Invalid credentials. Please verify your Email/ID and Password.");
     } finally {
       setLoading(false);
     }
@@ -146,14 +70,10 @@ export const Login: React.FC = () => {
         <div className="rounded-3xl border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-xl shadow-slate-200/50 dark:shadow-none">
           <div className="mb-6">
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              {authMode === "password" ? "Trainer Sign In" : "Sign In with OTP"}
+              Trainer Sign In
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {authMode === "password"
-                ? "Enter your assigned Email / ID and Password to sign in."
-                : otpStep === 1
-                  ? "Enter your registered Gmail address to receive an OTP code."
-                  : `Enter the 6-digit OTP code sent to ${email}`}
+              Enter the Email / Trainer ID and Password provided by your administrator.
             </p>
           </div>
 
@@ -163,189 +83,54 @@ export const Login: React.FC = () => {
             </div>
           )}
 
-          {otpInfo && authMode === "otp" && (
-            <div className="mb-5 p-3.5 rounded-xl bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 text-xs text-violet-700 dark:text-violet-300 font-medium animate-fadeIn">
-              {otpInfo}
-            </div>
-          )}
+          <form onSubmit={handlePasswordLogin} className="flex flex-col gap-4">
+            <Input
+              id="trainer-email"
+              label="Trainer Email or ID"
+              type="text"
+              required
+              autoFocus
+              placeholder="e.g. name@gmail.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              icon={<Mail className="w-4 h-4 text-slate-400" />}
+            />
 
-          {/* MODE 1: Password Login Form */}
-          {authMode === "password" ? (
-            <form onSubmit={handlePasswordLogin} className="flex flex-col gap-4">
+            <div className="relative">
               <Input
-                id="trainer-email"
-                label="Trainer Email or ID"
-                type="text"
+                id="trainer-password"
+                label="Password"
+                type={showPassword ? "text" : "password"}
                 required
-                autoFocus
-                placeholder="e.g. name@gmail.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                icon={<Mail className="w-4 h-4 text-slate-400" />}
+                placeholder="Enter your password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                icon={<Lock className="w-4 h-4 text-slate-400" />}
               />
-
-              <div className="relative">
-                <Input
-                  id="trainer-password"
-                  label="Password"
-                  type={showPassword ? "text" : "password"}
-                  required
-                  placeholder="Enter your password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  icon={<Lock className="w-4 h-4 text-slate-400" />}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  tabIndex={-1}
-                  className="absolute right-3 top-[34px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1"
-                  title={showPassword ? "Hide password" : "Show password"}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-
-              <Button
-                type="submit"
-                size="lg"
-                loading={loading}
-                className="mt-2 w-full bg-violet-600 hover:bg-violet-700 text-white font-semibold shadow-md shadow-violet-600/30"
-                icon={<ArrowRight className="w-4 h-4" />}
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                tabIndex={-1}
+                className="absolute right-3 top-[34px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1"
+                title={showPassword ? "Hide password" : "Show password"}
               >
-                Sign In
-              </Button>
-            </form>
-          ) : (
-            /* MODE 2: OTP Login Form */
-            otpStep === 1 ? (
-              <form onSubmit={handleSendOtp} className="flex flex-col gap-4">
-                <Input
-                  label="Registered Gmail Address"
-                  type="email"
-                  required
-                  autoFocus
-                  placeholder="name@gmail.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  icon={<Mail className="w-4 h-4 text-slate-400" />}
-                />
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
 
-                <Button
-                  type="submit"
-                  size="lg"
-                  loading={loading}
-                  className="mt-2 w-full bg-violet-600 hover:bg-violet-700 text-white font-semibold shadow-md shadow-violet-600/30"
-                  icon={<ArrowRight className="w-4 h-4" />}
-                >
-                  Send Verification Code (OTP)
-                </Button>
-              </form>
-            ) : (
-              <form onSubmit={handleVerifyOtp} className="flex flex-col gap-4">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-1">
-                  <span>Code sent to: <strong className="text-slate-700 dark:text-slate-200">{email}</strong></span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOtpStep(1);
-                      setOtp("");
-                    }}
-                    className="text-violet-600 hover:underline font-medium"
-                  >
-                    Change
-                  </button>
-                </div>
-
-                <Input
-                  label="6-Digit Verification Code"
-                  type="text"
-                  maxLength={6}
-                  required
-                  autoFocus
-                  placeholder="123456"
-                  value={otp}
-                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
-                  icon={<ShieldCheck className="w-4 h-4 text-slate-400" />}
-                  className="tracking-widest text-center text-lg font-mono font-bold"
-                />
-
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                  <span>Didn't receive code?</span>
-                  {resendTimer > 0 ? (
-                    <span className="text-slate-400 font-mono">Resend in {resendTimer}s</span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={loading}
-                      onClick={handleResendOtp}
-                      className="text-violet-600 hover:underline font-semibold flex items-center gap-1"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>Resend OTP</span>
-                    </button>
-                  )}
-                </div>
-
-                <Button
-                  type="submit"
-                  size="lg"
-                  disabled={otp.length < 6 || loading}
-                  loading={loading}
-                  className="mt-2 w-full bg-violet-600 hover:bg-violet-700 text-white font-semibold shadow-md shadow-violet-600/30"
-                  icon={<ArrowRight className="w-4 h-4" />}
-                >
-                  Verify & Sign In
-                </Button>
-              </form>
-            )
-          )}
-
-          {/* OR Divider */}
-          <div className="flex items-center my-5">
-            <div className="flex-1 border-t border-slate-200 dark:border-slate-800" />
-            <span className="px-3 text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-              OR
-            </span>
-            <div className="flex-1 border-t border-slate-200 dark:border-slate-800" />
-          </div>
-
-          {/* Toggle between Password and OTP */}
-          {authMode === "password" ? (
             <Button
-              type="button"
-              variant="outline"
-              size="md"
-              onClick={() => {
-                setError(null);
-                setOtpInfo(null);
-                setAuthMode("otp");
-                setOtpStep(1);
-              }}
-              icon={<KeyRound className="w-4 h-4 text-violet-600" />}
-              className="w-full text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+              type="submit"
+              size="lg"
+              loading={loading}
+              className="mt-2 w-full bg-violet-600 hover:bg-violet-700 text-white font-semibold shadow-md shadow-violet-600/30"
+              icon={<ArrowRight className="w-4 h-4" />}
             >
-              Sign in with OTP
+              Sign In
             </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="outline"
-              size="md"
-              onClick={() => {
-                setError(null);
-                setOtpInfo(null);
-                setAuthMode("password");
-              }}
-              icon={<Lock className="w-4 h-4 text-violet-600" />}
-              className="w-full text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              Sign in with Password
-            </Button>
-          )}
+          </form>
 
           {/* Quick Demo Test Accounts */}
-          <div className="mt-5 p-3.5 rounded-xl bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-900/60 text-xs text-slate-700 dark:text-slate-300">
+          <div className="mt-6 p-3.5 rounded-xl bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-900/60 text-xs text-slate-700 dark:text-slate-300">
             <p className="font-semibold text-violet-900 dark:text-violet-300 mb-2 flex items-center justify-between">
               <span>Quick Test Accounts</span>
               <span className="text-[10px] text-violet-600 dark:text-violet-400 font-normal">Click to auto-fill</span>
@@ -354,7 +139,6 @@ export const Login: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setAuthMode("password");
                   setEmail("anirudh@gmail.com");
                   setPassword("anirudh123");
                   setError(null);
@@ -366,7 +150,6 @@ export const Login: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setAuthMode("password");
                   setEmail("sachin@gmail.com");
                   setPassword("sachin123");
                   setError(null);
@@ -378,7 +161,6 @@ export const Login: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setAuthMode("password");
                   setEmail("ritika@gmail.com");
                   setPassword("ritika123");
                   setError(null);
@@ -395,7 +177,7 @@ export const Login: React.FC = () => {
           </div>
 
           <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 text-center text-xs text-slate-400 dark:text-slate-500">
-            <span>Credentials are issued and managed by your system administrator.</span>
+            <span>Login ID and password are issued and managed by your administrator.</span>
           </div>
         </div>
       </div>

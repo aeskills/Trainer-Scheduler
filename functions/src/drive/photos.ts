@@ -6,9 +6,9 @@ import { getUser, logActivity, requireAuth } from "../lib/common";
 import { auth, col, db, FieldValue } from "../lib/firebase";
 import { istDateKey } from "../lib/ist";
 import { FieldPath } from "firebase-admin/firestore";
-import { Photo, Visit } from "../types";
+import { Photo, PhotoCategory, Visit } from "../types";
 import { getDriveService } from "./DriveService";
-import { filePrefix, photosFolder } from "./folders";
+import { buildDatahouseFileName, photosFolder } from "./folders";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MIME_EXT: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic" };
@@ -53,6 +53,9 @@ export const uploadPhoto = onRequest(
       // ── input ──
       const visitId = String(req.query.visitId ?? "");
       const schoolId = String(req.query.schoolId ?? "");
+      const rawCategory = String(req.query.category ?? "extra").toLowerCase();
+      const category: PhotoCategory =
+        rawCategory === "entry" || rawCategory === "exit" ? rawCategory : "extra";
       const mimeType = (req.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
       const body: Buffer | undefined = (req as unknown as { rawBody?: Buffer }).rawBody;
       if (!visitId || !schoolId) throw new HttpError(400, "Missing visit or school.");
@@ -60,9 +63,9 @@ export const uploadPhoto = onRequest(
       if (!body?.length) throw new HttpError(400, "Empty file.");
       if (body.length > MAX_BYTES) throw new HttpError(413, "Image is too large (max 10 MB).");
 
-      // ── allocate running number atomically ──
+      // ── allocate extra photo index atomically (entry/exit don't consume extra sequence numbers) ──
       const visitRef = col.visits().doc(visitId);
-      const { visit, school, n } = await db.runTransaction(async (tx) => {
+      const { visit, school, extraIndex } = await db.runTransaction(async (tx) => {
         const snap = await tx.get(visitRef);
         if (!snap.exists) throw new HttpError(404, "Visit not found. Save your plan first.");
         const v = { ...(snap.data() as Visit), id: snap.id };
@@ -70,18 +73,35 @@ export const uploadPhoto = onRequest(
         const s = v.schools.find((x) => x.id === schoolId);
         if (!s) throw new HttpError(404, "School not found on this visit. Save your plan first.");
         if (!s.name?.trim()) throw new HttpError(400, "Enter the school name before uploading photos.");
-        const next = (v.photoCounters?.[schoolId] ?? 0) + 1;
-        tx.update(visitRef, new FieldPath("photoCounters", schoolId), next);
-        return { visit: v, school: s, n: next };
+        let nextExtra = 0;
+        if (category === "extra") {
+          nextExtra = (v.photoCounters?.[schoolId] ?? 0) + 1;
+          tx.update(visitRef, new FieldPath("photoCounters", schoolId), nextExtra);
+        }
+        return { visit: v, school: s, extraIndex: nextExtra };
       });
 
-      // ── upload to Drive ──
+      // ── upload to Drive (Date folder DD/MM/YYYY created LAZILY here ONLY on real upload) ──
       const trainer = await getUser(visit.trainerId);
       const trainerName = trainer?.name ?? visit.trainerName;
       const state = trainer?.state ?? visit.state;
       const drive = getDriveService();
-      const folderId = await photosFolder(state, trainerName, visit.date);
-      const fileName = `${filePrefix(school.name)}_${n}.${MIME_EXT[mimeType]}`;
+      const folderId = await photosFolder(state, trainerName, visit.date, drive);
+      const fileName = buildDatahouseFileName({
+        schoolName: school.name,
+        category,
+        extraIndex,
+        ext: MIME_EXT[mimeType],
+      });
+
+      // Replace existing Entry/Exit file cleanly so no duplicate proof images accumulate
+      if (category === "entry" || category === "exit") {
+        const prevFileId = await drive.findFile(fileName, folderId);
+        if (prevFileId) {
+          await drive.trash(prevFileId).catch((e) => logger.warn("Replace trash failed", { prevFileId, e: String(e) }));
+        }
+      }
+
       const file = await drive.uploadFile({ name: fileName, parentId: folderId, mimeType, data: body });
       if (DRIVE_PUBLIC_LINKS.value()) {
         await drive.makePublic(file.id).catch((e) => logger.warn("makePublic failed", { id: file.id, e: String(e) }));
@@ -93,17 +113,31 @@ export const uploadPhoto = onRequest(
         link: file.link,
         thumbUrl: file.thumbUrl,
         fileName,
+        category,
         uploadedAt: Date.now(),
         uploadedBy: decoded.uid,
       };
-      await visitRef.update(
-        new FieldPath("photos", schoolId),
-        FieldValue.arrayUnion(photo),
-        "photoCount",
-        FieldValue.increment(1),
-        "updatedAt",
-        FieldValue.serverTimestamp(),
-      );
+
+      // Update visit photos list (replacing prior entry/exit slot photo cleanly)
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(visitRef);
+        const curr = (snap.data() as Visit)?.photos?.[schoolId] ?? [];
+        const nextList =
+          category === "entry" || category === "exit"
+            ? [...curr.filter((p) => p.category !== category), photo]
+            : [...curr, photo];
+        const allPhotosMap = { ...((snap.data() as Visit)?.photos ?? {}), [schoolId]: nextList };
+        const totalCount = Object.values(allPhotosMap).reduce((sum, arr) => sum + (arr?.length ?? 0), 0);
+        tx.update(
+          visitRef,
+          new FieldPath("photos", schoolId),
+          nextList,
+          "photoCount",
+          totalCount,
+          "updatedAt",
+          FieldValue.serverTimestamp(),
+        );
+      });
 
       res.status(200).json({ photo });
     } catch (err) {
@@ -147,9 +181,14 @@ export const deletePhoto = onCall({ region: REGION, secrets: DRIVE_SECRETS, cors
       throw e;
     });
 
-  await getDriveService()
+  const drive = getDriveService();
+  await drive
     .trash(removed.driveFileId)
     .catch((e) => logger.warn("Drive trash failed", { id: removed.driveFileId, e: String(e) }));
+  // Zero-garbage cleanup: if the date folder DD/MM/YYYY is now empty, trash it automatically
+  await drive
+    .trashEmptyDateFolderOfFile(removed.driveFileId)
+    .catch((e) => logger.warn("Empty date folder cleanup notice", { id: removed.driveFileId, e: String(e) }));
   if (role === "admin") await logActivity(uid, "photo.deleted", visitId, { fileName: removed.fileName });
   return { ok: true };
 });

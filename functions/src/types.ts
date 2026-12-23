@@ -3,6 +3,7 @@
 export type Role = "trainer" | "admin";
 export type UserStatus = "Pending" | "Approved" | "Rejected" | "Deactivated";
 export type VisitStatus = "PLANNED" | "SUBMITTED" | "MISSED";
+export type PhotoCategory = "entry" | "exit" | "extra";
 
 export interface AppUser {
   uid: string;
@@ -13,6 +14,9 @@ export interface AppUser {
   role: Role;
   status: UserStatus;
   fcmTokens?: string[];
+  driveFolderId?: string;
+  driveFolderUrl?: string;
+  stateDriveFolderUrl?: string;
   createdAt?: FirebaseFirestore.Timestamp;
 }
 
@@ -29,6 +33,7 @@ export interface Photo {
   link: string;
   thumbUrl: string;
   fileName: string;
+  category?: PhotoCategory;
   uploadedAt: number;
   uploadedBy: string;
 }
@@ -55,6 +60,8 @@ export interface Visit {
 
 export interface AppSettings {
   stateLinks: Record<string, string>;
+  driveLinks?: Record<string, string>;
+  datahouseRootFolderId?: string;
   states: string[];
   reminderTimes: { first: string; second: string; secondEnabled: boolean };
   emailRemindersEnabled: boolean;
@@ -62,8 +69,10 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  stateLinks: { UP: "", UK: "", Delhi: "" },
-  states: ["UP", "UK", "Delhi"],
+  stateLinks: { "Uttar Pradesh": "", Delhi: "", Uttarakhand: "", Goa: "" },
+  driveLinks: {},
+  datahouseRootFolderId: "1Yup-XHNEFQ8k_1PMLJmj_qmckn27pI0a",
+  states: ["Uttar Pradesh", "Delhi", "Uttarakhand", "Goa"],
   reminderTimes: { first: "18:00", second: "21:00", secondEnabled: false },
   emailRemindersEnabled: true,
   autoApprove: false,

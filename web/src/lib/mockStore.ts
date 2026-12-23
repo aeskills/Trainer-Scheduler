@@ -1,13 +1,24 @@
-import { AppUser, Visit, AppSettings, AppNotification, ActivityLog, EmailLog, Photo } from "../types";
-import { formatISTDate, getNowInIST } from "./dates";
+import { AppUser, Visit, AppSettings, AppNotification, ActivityLog, EmailLog, WeeklyAuditBatch } from "../types";
 import { DEFAULT_ADMIN_USER, INITIAL_TRAINERS, DEFAULT_SETTINGS } from "./trainersData";
+import {
+  collectAvailableStates,
+  DATAHOUSE_ROOT_FOLDER_ID,
+  DATAHOUSE_ROOT_FOLDER_URL,
+  DEFAULT_DRIVE_WEBHOOK_URL,
+  normalizeStateName,
+} from "./driveConfig";
 
-const STORAGE_KEY = "tp_mock_store_v7";
+// Bumped key for clean fresh start (no fake November / pre-Dec-23 seed visits)
+const STORAGE_KEY = "tp_mock_store_v8_fresh";
+const LEGACY_KEYS = ["tp_mock_store_v7", "tp_mock_store_v6"];
 
 interface MockState {
   users: AppUser[];
   deletedUids?: string[];
   visits: Record<string, Visit>;
+  deletedVisitIds?: string[];
+  weeklyAudits?: Record<string, WeeklyAuditBatch>;
+  deletedAuditWeekKeys?: string[];
   settings: AppSettings;
   notifications: AppNotification[];
   activityLogs: ActivityLog[];
@@ -15,9 +26,15 @@ interface MockState {
   currentUserUid: string | null;
 }
 
-const todayStr = formatISTDate(getNowInIST());
-
 const defaultUsers: AppUser[] = [DEFAULT_ADMIN_USER, ...INITIAL_TRAINERS];
+
+// Lookup map of bundled assignedSchools so we don't bloat localStorage with ~80 KB of static school data
+const bundledSchoolsByUid = new Map<string, AppUser["assignedSchools"]>();
+for (const u of defaultUsers) {
+  if (u.assignedSchools?.length) {
+    bundledSchoolsByUid.set(u.uid, u.assignedSchools);
+  }
+}
 
 /** Create a JSON-safe timestamp object that also exposes Firestore-compatible .toDate() */
 function makeTimestamp(date: Date = new Date()) {
@@ -29,124 +46,21 @@ function makeTimestamp(date: Date = new Date()) {
   };
 }
 
-/** Revive deserialized timestamp objects so .toDate() always works after localStorage reload */
+/** Revive or normalize timestamp objects so .toDate() always survives JSON serialization */
 function reviveTimestamp(ts: any) {
   if (!ts) return ts;
-  if (typeof ts.toDate === "function") return ts;
+  if (typeof ts.toDate === "function") {
+    return ts._iso ? ts : makeTimestamp(ts.toDate());
+  }
   if (typeof ts === "string") return makeTimestamp(new Date(ts));
   if (ts._iso) return makeTimestamp(new Date(ts._iso));
   if (typeof ts.seconds === "number") return makeTimestamp(new Date(ts.seconds * 1000));
   return ts;
 }
 
-// Helper to compute date string offsets
-function offsetDate(days: number): string {
-  const d = getNowInIST();
-  d.setDate(d.getDate() + days);
-  return formatISTDate(d);
-}
-
-// Sample school photos with realistic thumbnails
-const samplePhotoThumbs = [
-  "https://images.unsplash.com/photo-1577896851231-70ef18881754?w=480&auto=format&fit=crop&q=80",
-  "https://images.unsplash.com/photo-1509062522246-3755977927d7?w=480&auto=format&fit=crop&q=80",
-  "https://images.unsplash.com/photo-1580582932707-520aed937b7b?w=480&auto=format&fit=crop&q=80",
-  "https://images.unsplash.com/photo-1427504494785-3a9ca7044f45?w=480&auto=format&fit=crop&q=80",
-];
-
-function buildSamplePhoto(trainerId: string, schoolName: string, idx: number, daysAgo: number): Photo {
-  const thumb = samplePhotoThumbs[(idx + daysAgo) % samplePhotoThumbs.length];
-  return {
-    id: `photo_${trainerId}_${daysAgo}_${idx}`,
-    driveFileId: `drive_f_${trainerId}_${daysAgo}_${idx}`,
-    fileName: `${schoolName.replace(/\s+/g, "_")}_${idx + 1}.jpg`,
-    link: "https://drive.google.com",
-    thumbUrl: thumb,
-    uploadedAt: Date.now() - daysAgo * 86400000,
-    uploadedBy: trainerId,
-  };
-}
-
-function generateRichSeedVisits(): Record<string, Visit> {
-  const visits: Record<string, Visit> = {};
-
-  const trainerConfigs = INITIAL_TRAINERS.map((t, idx) => ({
-    id: t.uid,
-    name: t.name,
-    state: t.state,
-    schoolsPool:
-      t.assignedSchools && t.assignedSchools.length > 0
-        ? t.assignedSchools.map((s) => s.name)
-        : ["Govt Composite School", "PM Shri Primary School"],
-    missedDays: idx % 3 === 1 ? [2] : idx % 3 === 2 ? [3, 7] : [],
-  }));
-
-  // Generate 12 days of history for each initial trainer
-  for (let daysAgo = 0; daysAgo <= 11; daysAgo++) {
-    const dateStr = offsetDate(-daysAgo);
-    const dateKey = Number(dateStr.replace(/-/g, ""));
-
-    trainerConfigs.forEach((t) => {
-      const visitId = `${t.id}_${dateStr}`;
-      const schoolName = t.schoolsPool[daysAgo % t.schoolsPool.length];
-
-      let status: "PLANNED" | "SUBMITTED" | "MISSED" = "SUBMITTED";
-      if (daysAgo === 0) {
-        status =
-          t.id === "trainer_anirudh" || t.id === "trainer_sachin" || t.id === "trainer_ritika"
-            ? "SUBMITTED"
-            : "PLANNED";
-      } else if (t.missedDays.includes(daysAgo)) {
-        status = "MISSED";
-      }
-
-      const target = 40 + ((daysAgo * 7 + t.id.length * 3) % 35);
-      const trained =
-        status === "SUBMITTED" ? Math.max(30, target - 5 + ((daysAgo + 2) % 10)) : null;
-
-      const photosCount = status === "SUBMITTED" ? 2 + (daysAgo % 2) : 0;
-      const photosList: Photo[] = [];
-      for (let p = 0; p < photosCount; p++) {
-        photosList.push(buildSamplePhoto(t.id, schoolName, p, daysAgo));
-      }
-
-      const schoolId = `s_${daysAgo}`;
-      visits[visitId] = {
-        id: visitId,
-        trainerId: t.id,
-        trainerName: t.name,
-        state: t.state,
-        date: dateStr,
-        dateKey,
-        status,
-        schools: [
-          {
-            id: schoolId,
-            name: schoolName,
-            targetStudents: target,
-            trainedStudents: trained,
-          },
-        ],
-        photos: photosCount > 0 ? { [schoolId]: photosList } : {},
-        photoCounters: { [schoolId]: photosCount },
-        photoCount: photosCount,
-        adobeGalleryDone: status === "SUBMITTED",
-        submittedAt:
-          status === "SUBMITTED"
-            ? makeTimestamp(new Date(Date.now() - daysAgo * 86400000 + 17 * 3600000))
-            : undefined,
-      };
-    });
-  }
-
-  return visits;
-}
-
-const defaultVisits = generateRichSeedVisits();
-
 function deduplicateUsers(users: AppUser[], deletedUids?: Set<string>): AppUser[] {
   const byId = new Map<string, AppUser>();
-  const byEmail = new Map<string, string>(); // normalized email -> uid
+  const byEmail = new Map<string, string>();
 
   for (const u of users) {
     if (!u) continue;
@@ -163,11 +77,19 @@ function deduplicateUsers(users: AppUser[], deletedUids?: Set<string>): AppUser[
 
     if (existingUid) {
       const existing = byId.get(existingUid)!;
+      const hydratedSchools =
+        u.assignedSchools?.length
+          ? u.assignedSchools
+          : existing.assignedSchools?.length
+          ? existing.assignedSchools
+          : bundledSchoolsByUid.get(existingUid);
+
       byId.set(existingUid, {
         ...existing,
         ...u,
         uid: existingUid,
-        assignedSchools: u.assignedSchools?.length ? u.assignedSchools : existing.assignedSchools,
+        state: normalizeStateName(u.state || existing.state),
+        assignedSchools: hydratedSchools,
         password:
           u.password ||
           existing.password ||
@@ -177,9 +99,14 @@ function deduplicateUsers(users: AppUser[], deletedUids?: Set<string>): AppUser[
       const finalUid =
         u.uid || (emailKey ? `u_${emailKey.replace(/[^a-z0-9]/g, "_")}` : `u_${Date.now()}`);
       if (deletedUids?.has(finalUid)) continue;
+      const hydratedSchools = u.assignedSchools?.length
+        ? u.assignedSchools
+        : bundledSchoolsByUid.get(finalUid);
       byId.set(finalUid, {
         ...u,
         uid: finalUid,
+        state: normalizeStateName(u.state),
+        assignedSchools: hydratedSchools,
         password:
           u.password ||
           `${(u.name || "trainer").toLowerCase().replace(/[^a-z0-9]/g, "")}123`,
@@ -191,12 +118,60 @@ function deduplicateUsers(users: AppUser[], deletedUids?: Set<string>): AppUser[
   return Array.from(byId.values());
 }
 
+function reviveVisit(v: Visit): Visit {
+  if (!v) return v;
+  if (v.state) v.state = normalizeStateName(v.state);
+  if (v.submittedAt) v.submittedAt = reviveTimestamp(v.submittedAt);
+  if (v.createdAt) v.createdAt = reviveTimestamp(v.createdAt);
+  if (v.updatedAt) v.updatedAt = reviveTimestamp(v.updatedAt);
+  return v;
+}
+
+function normalizeSettings(raw?: Partial<AppSettings>): AppSettings {
+  const mergedStates = collectAvailableStates(raw?.states);
+  const stateLinks: Record<string, string> = { ...DEFAULT_SETTINGS.stateLinks };
+  for (const [k, v] of Object.entries(raw?.stateLinks || {})) {
+    if (v) stateLinks[normalizeStateName(k)] = v;
+  }
+  const driveLinks: Record<string, string> = { ...(DEFAULT_SETTINGS.driveLinks || {}) };
+  for (const [k, v] of Object.entries(raw?.driveLinks || {})) {
+    if (v) {
+      // Migrate old pre-Datahouse state folders automatically to the new Datahouse unless already customized
+      const isLegacyOldDrive =
+        v.includes("1XISxYlTtcbOOtL3zMM27BsVZFv0zZ9Zt") ||
+        v.includes("1tLXE5QQ-OMbW0GovbGnFDQf7iNswNiz3") ||
+        v.includes("1Ef6U5bfCbJw5Vw7uZB4Vu8VxopOpR_ks");
+      if (!isLegacyOldDrive) {
+        driveLinks[normalizeStateName(k)] = v;
+      }
+    }
+  }
+  const activitySheetLinks: Record<string, string> = { ...(DEFAULT_SETTINGS.activitySheetLinks || {}) };
+  for (const [k, v] of Object.entries(raw?.activitySheetLinks || {})) {
+    if (v) activitySheetLinks[normalizeStateName(k)] = v;
+  }
+
+  return {
+    ...DEFAULT_SETTINGS,
+    ...(raw || {}),
+    datahouseRootFolderId: raw?.datahouseRootFolderId || DATAHOUSE_ROOT_FOLDER_ID,
+    datahouseRootUrl: raw?.datahouseRootUrl || DATAHOUSE_ROOT_FOLDER_URL,
+    driveWebhookUrl:
+      (raw?.driveWebhookUrl && raw.driveWebhookUrl.trim()) ||
+      DEFAULT_SETTINGS.driveWebhookUrl ||
+      DEFAULT_DRIVE_WEBHOOK_URL,
+    states: mergedStates,
+    stateLinks,
+    driveLinks,
+    activitySheetLinks,
+    reminderTimes: { ...DEFAULT_SETTINGS.reminderTimes, ...(raw?.reminderTimes || {}) },
+  };
+}
+
 function reviveState(state: MockState): MockState {
   if (state.visits) {
     for (const v of Object.values(state.visits)) {
-      if (v.submittedAt) v.submittedAt = reviveTimestamp(v.submittedAt);
-      if (v.createdAt) v.createdAt = reviveTimestamp(v.createdAt);
-      if (v.updatedAt) v.updatedAt = reviveTimestamp(v.updatedAt);
+      reviveVisit(v);
     }
   }
   if (Array.isArray(state.notifications)) {
@@ -217,33 +192,261 @@ function reviveState(state: MockState): MockState {
   return state;
 }
 
+/** Produce a compact JSON string for localStorage (strips static bundled assignedSchools to stay well under 5 MB quota) */
+function serializeForLocalStorage(state: MockState): string {
+  const compactUsers = state.users.map((u) => {
+    if (bundledSchoolsByUid.has(u.uid)) {
+      const { assignedSchools: _omit, ...rest } = u;
+      return rest;
+    }
+    return u;
+  });
+  return JSON.stringify({ ...state, users: compactUsers });
+}
+
 class MockStore {
   private state: MockState;
   private listeners: Set<() => void> = new Set();
   private isNotifying = false;
   private lastSavedJson = "";
+  private readyPromise: Promise<void>;
 
   constructor() {
     this.state = this.load();
 
     if (typeof window !== "undefined") {
+      // Remove legacy store keys so stale pre-Dec-23 fake data cannot bleed back
+      for (const oldKey of LEGACY_KEYS) {
+        try {
+          localStorage.removeItem(oldKey);
+        } catch {}
+      }
+
       // Cross-tab synchronization: ONLY sync when another tab updates localStorage
       window.addEventListener("storage", (e) => {
-        if (e.key === STORAGE_KEY || e.key === "tp_mock_store_v6") {
+        if (e.key === STORAGE_KEY) {
           this.syncWithStorage();
         }
       });
 
-      // Proactively fetch server-persisted custom trainers once on startup
-      fetch("/api/custom-trainers")
-        .then((res) => (res.ok ? res.json() : []))
-        .then((list) => {
-          if (Array.isArray(list) && list.length > 0) {
-            this.mergeUsers(list);
-          }
-        })
-        .catch(() => {});
+      // Hydrate server-persisted custom trainers, visits, weekly audits & settings once on startup
+      const hydrate = Promise.all([
+        this.hydrateCustomTrainersFromServer(),
+        this.hydrateVisitsFromServer(),
+        this.hydrateWeeklyAuditsFromServer(),
+        this.hydrateSettingsFromServer(),
+      ]).then(() => undefined);
+
+      const timeout = new Promise<void>((resolve) => setTimeout(resolve, 1500));
+      this.readyPromise = Promise.race([hydrate, timeout]);
+    } else {
+      this.readyPromise = Promise.resolve();
     }
+  }
+
+  /** Wait for initial disk/server hydration before reading on fresh page loads */
+  public ready(): Promise<void> {
+    return this.readyPromise;
+  }
+
+  private async hydrateCustomTrainersFromServer() {
+    try {
+      const res = await fetch("/api/custom-trainers");
+      if (!res.ok) return;
+      const list = await res.json();
+      if (Array.isArray(list) && list.length > 0) {
+        this.mergeUsers(list);
+      }
+    } catch {}
+  }
+
+  private async hydrateVisitsFromServer() {
+    try {
+      const res = await fetch("/api/store-visits");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data || typeof data !== "object") return;
+
+      const serverVisits: Record<string, Visit> =
+        data.visits && typeof data.visits === "object" ? data.visits : {};
+      const serverDeleted: string[] = Array.isArray(data.deletedVisitIds)
+        ? data.deletedVisitIds
+        : [];
+
+      const localDeletedSet = new Set<string>(this.state.deletedVisitIds || []);
+      const combinedDeleted = new Set<string>([...localDeletedSet, ...serverDeleted]);
+      let changed = false;
+      let needsPushToServer = false;
+
+      // Apply server deletions locally (unless local visit was recreated newer)
+      for (const id of serverDeleted) {
+        if (this.state.visits[id] && !serverVisits[id]) {
+          delete this.state.visits[id];
+          changed = true;
+        }
+      }
+
+      // Merge server visits into local state (newest updatedAtMs wins)
+      for (const [id, sv] of Object.entries(serverVisits)) {
+        if (!sv || !id || localDeletedSet.has(id)) continue;
+        const lv = this.state.visits[id];
+        if (!lv || (sv.updatedAtMs || 0) > (lv.updatedAtMs || 0)) {
+          this.state.visits[id] = reviveVisit({ ...sv, id });
+          combinedDeleted.delete(id);
+          changed = true;
+        }
+      }
+
+      // Check if localStorage has any newer/extra visits to back up onto disk
+      for (const [id, lv] of Object.entries(this.state.visits)) {
+        const sv = serverVisits[id];
+        if (!sv || (lv.updatedAtMs || 0) > (sv.updatedAtMs || 0)) {
+          needsPushToServer = true;
+          break;
+        }
+      }
+
+      this.state.deletedVisitIds = Array.from(combinedDeleted);
+
+      if (changed) {
+        this.save();
+      }
+
+      if (needsPushToServer) {
+        fetch("/api/store-visits", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            visits: this.state.visits,
+            deletedVisitIds: this.state.deletedVisitIds,
+          }),
+        }).catch(() => {});
+      }
+    } catch {}
+  }
+
+  private async hydrateWeeklyAuditsFromServer() {
+    try {
+      const res = await fetch("/api/weekly-audits");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data || typeof data !== "object") return;
+
+      const serverAudits: Record<string, WeeklyAuditBatch> =
+        data.audits && typeof data.audits === "object" ? data.audits : {};
+      const serverDeleted: string[] = Array.isArray(data.deletedWeekKeys)
+        ? data.deletedWeekKeys
+        : [];
+
+      if (!this.state.weeklyAudits) this.state.weeklyAudits = {};
+      const localDeletedSet = new Set<string>(this.state.deletedAuditWeekKeys || []);
+      const combinedDeleted = new Set<string>([...localDeletedSet, ...serverDeleted]);
+      let changed = false;
+      let needsPushToServer = false;
+
+      for (const k of serverDeleted) {
+        if (this.state.weeklyAudits[k] && !serverAudits[k]) {
+          delete this.state.weeklyAudits[k];
+          changed = true;
+        }
+      }
+
+      for (const [k, sb] of Object.entries(serverAudits)) {
+        if (!sb || !k || localDeletedSet.has(k)) continue;
+        const lb = this.state.weeklyAudits[k];
+        if (!lb || (sb.uploadedAt || 0) > (lb.uploadedAt || 0)) {
+          this.state.weeklyAudits[k] = sb;
+          combinedDeleted.delete(k);
+          changed = true;
+        }
+      }
+
+      for (const [k, lb] of Object.entries(this.state.weeklyAudits)) {
+        const sb = serverAudits[k];
+        if (!sb || (lb.uploadedAt || 0) > (sb.uploadedAt || 0)) {
+          needsPushToServer = true;
+          break;
+        }
+      }
+
+      this.state.deletedAuditWeekKeys = Array.from(combinedDeleted);
+      if (changed) this.save();
+
+      if (needsPushToServer) {
+        fetch("/api/weekly-audits", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ audits: this.state.weeklyAudits }),
+        }).catch(() => {});
+      }
+    } catch {}
+  }
+
+  private async hydrateSettingsFromServer() {
+    try {
+      const res = await fetch("/api/store-settings");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && typeof data === "object" && Object.keys(data).length > 0) {
+        this.state.settings = normalizeSettings({
+          ...this.state.settings,
+          ...data,
+          states: collectAvailableStates(this.state.settings.states, data.states),
+          driveLinks: { ...(this.state.settings.driveLinks || {}), ...(data.driveLinks || {}) },
+          stateLinks: { ...(this.state.settings.stateLinks || {}), ...(data.stateLinks || {}) },
+          activitySheetLinks: {
+            ...(this.state.settings.activitySheetLinks || {}),
+            ...(data.activitySheetLinks || {}),
+          },
+        });
+        this.save();
+      }
+    } catch {}
+  }
+
+  private persistSettingsToServer(settings: AppSettings) {
+    if (typeof window === "undefined") return;
+    fetch("/api/store-settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(settings),
+    }).catch(() => {});
+  }
+
+  private persistWeeklyAuditToServer(batch: WeeklyAuditBatch) {
+    if (typeof window === "undefined") return;
+    fetch("/api/weekly-audits", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ batch }),
+    }).catch(() => {});
+  }
+
+  private deleteWeeklyAuditOnServer(weekKey: string) {
+    if (typeof window === "undefined") return;
+    fetch("/api/weekly-audits", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ weekKey }),
+    }).catch(() => {});
+  }
+
+  private persistVisitToServer(visit: Visit) {
+    if (typeof window === "undefined") return;
+    fetch("/api/store-visits", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ visit }),
+    }).catch(() => {});
+  }
+
+  private deleteVisitOnServer(id: string) {
+    if (typeof window === "undefined") return;
+    fetch("/api/store-visits", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    }).catch(() => {});
   }
 
   private notify() {
@@ -267,7 +470,7 @@ class MockStore {
   public syncWithStorage() {
     try {
       if (typeof window === "undefined") return;
-      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("tp_mock_store_v6");
+      const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw || raw === this.lastSavedJson) return;
 
       const parsed = JSON.parse(raw);
@@ -275,8 +478,19 @@ class MockStore {
         const deletedSet = new Set<string>(Array.isArray(parsed.deletedUids) ? parsed.deletedUids : []);
         this.state.deletedUids = Array.from(deletedSet);
         this.state.users = deduplicateUsers([...defaultUsers, ...parsed.users], deletedSet);
-        if (parsed.visits) this.state.visits = { ...this.state.visits, ...parsed.visits };
-        if (parsed.settings) this.state.settings = { ...DEFAULT_SETTINGS, ...parsed.settings };
+        if (parsed.visits && typeof parsed.visits === "object") {
+          this.state.visits = { ...parsed.visits };
+        }
+        if (Array.isArray(parsed.deletedVisitIds)) {
+          this.state.deletedVisitIds = parsed.deletedVisitIds;
+        }
+        if (parsed.weeklyAudits && typeof parsed.weeklyAudits === "object") {
+          this.state.weeklyAudits = { ...parsed.weeklyAudits };
+        }
+        if (Array.isArray(parsed.deletedAuditWeekKeys)) {
+          this.state.deletedAuditWeekKeys = parsed.deletedAuditWeekKeys;
+        }
+        if (parsed.settings) this.state.settings = normalizeSettings(parsed.settings);
         if (Array.isArray(parsed.notifications)) this.state.notifications = parsed.notifications;
         if (Array.isArray(parsed.activityLogs)) this.state.activityLogs = parsed.activityLogs;
         if (Array.isArray(parsed.emailLogs)) this.state.emailLogs = parsed.emailLogs;
@@ -296,7 +510,7 @@ class MockStore {
   private load(): MockState {
     try {
       if (typeof window !== "undefined") {
-        const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem("tp_mock_store_v6");
+        const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
           const deletedSet = new Set<string>(Array.isArray(parsed.deletedUids) ? parsed.deletedUids : []);
@@ -306,10 +520,19 @@ class MockStore {
             deletedSet
           );
 
-          if (!parsed.visits || Object.keys(parsed.visits).length < 20) {
-            parsed.visits = { ...defaultVisits, ...(parsed.visits || {}) };
+          if (!parsed.visits || typeof parsed.visits !== "object") {
+            parsed.visits = {};
           }
-          parsed.settings = { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) };
+          if (!Array.isArray(parsed.deletedVisitIds)) {
+            parsed.deletedVisitIds = [];
+          }
+          if (!parsed.weeklyAudits || typeof parsed.weeklyAudits !== "object") {
+            parsed.weeklyAudits = {};
+          }
+          if (!Array.isArray(parsed.deletedAuditWeekKeys)) {
+            parsed.deletedAuditWeekKeys = [];
+          }
+          parsed.settings = normalizeSettings(parsed.settings);
 
           if (
             !parsed.currentUserUid ||
@@ -329,53 +552,30 @@ class MockStore {
       }
     } catch {}
 
+    // Completely clean fresh-start database (zero pre-seeded visits, starting fresh from Dec 23)
     const initial: MockState = {
       users: deduplicateUsers(defaultUsers),
       deletedUids: [],
-      visits: defaultVisits,
+      visits: {},
+      deletedVisitIds: [],
+      weeklyAudits: {},
+      deletedAuditWeekKeys: [],
       settings: DEFAULT_SETTINGS,
-      notifications: [
-        {
-          id: "n1",
-          userId: "trainer_anirudh",
-          title: "Submit your day's work",
-          body: "Reminder: You planned school visits for today. Submit before 11:59 PM.",
-          link: `/visit/${todayStr}`,
-          read: false,
-          createdAt: makeTimestamp(),
-        },
-      ],
-      activityLogs: [
-        {
-          id: "act_1",
-          actorId: "admin_1",
-          actorName: "System Administrator",
-          action: "system.init",
-          timestamp: makeTimestamp(),
-          meta: { message: "System initialized with trainers" },
-        },
-      ],
-      emailLogs: [
-        {
-          id: "em_1",
-          to: "sb19991319@gmail.com",
-          type: "otp_login",
-          subject: "Your TrainerPlan verification code",
-          status: "sent",
-          provider: "gmail-smtp (aeskills2026@gmail.com)",
-          sentAt: makeTimestamp(),
-        },
-      ],
+      notifications: [],
+      activityLogs: [],
+      emailLogs: [],
       currentUserUid: null,
     };
 
     try {
       if (typeof window !== "undefined") {
-        const serialized = JSON.stringify(initial);
+        const serialized = serializeForLocalStorage(initial);
         localStorage.setItem(STORAGE_KEY, serialized);
         this.lastSavedJson = serialized;
       }
-    } catch {}
+    } catch (err) {
+      console.warn("MockStore initial localStorage write warning:", err);
+    }
 
     return initial;
   }
@@ -385,13 +585,15 @@ class MockStore {
       if (typeof window !== "undefined") {
         const deletedSet = new Set<string>(this.state.deletedUids || []);
         this.state.users = deduplicateUsers(this.state.users, deletedSet);
-        const serialized = JSON.stringify(this.state);
+        const serialized = serializeForLocalStorage(this.state);
         if (serialized !== this.lastSavedJson) {
           localStorage.setItem(STORAGE_KEY, serialized);
           this.lastSavedJson = serialized;
         }
       }
-    } catch {}
+    } catch (err) {
+      console.warn("MockStore localStorage quota/save warning (visits remain backed up on server):", err);
+    }
     this.notify();
   }
 
@@ -449,7 +651,7 @@ class MockStore {
           assignedSchools:
             (raw as any).assignedSchools?.length
               ? (raw as any).assignedSchools
-              : prev.assignedSchools,
+              : prev.assignedSchools || bundledSchoolsByUid.get(prev.uid),
         };
         if (
           prev.name !== next.name ||
@@ -457,7 +659,9 @@ class MockStore {
           prev.password !== next.password ||
           prev.state !== next.state ||
           prev.status !== next.status ||
-          prev.phone !== next.phone
+          prev.phone !== next.phone ||
+          prev.driveFolderUrl !== next.driveFolderUrl ||
+          prev.driveFolderId !== next.driveFolderId
         ) {
           this.state.users[idx] = next;
           changed = true;
@@ -469,7 +673,7 @@ class MockStore {
           email: emailLower,
           role: raw.role || "trainer",
           status: raw.status || "Approved",
-          state: raw.state || "UP",
+          state: normalizeStateName(raw.state || "Uttar Pradesh"),
           phone: raw.phone || "",
         } as AppUser);
         changed = true;
@@ -482,19 +686,39 @@ class MockStore {
   }
 
   saveUser(user: Partial<AppUser> & { uid: string }) {
-    // If re-adding a previously deleted user, remove from deletedUids
     if (this.state.deletedUids?.length) {
       this.state.deletedUids = this.state.deletedUids.filter((id) => id !== user.uid);
     }
 
-    const emailLower = user.email?.trim().toLowerCase() || "";
+    const normalizedUser = user.state
+      ? { ...user, state: normalizeStateName(user.state) }
+      : user;
+
+    // Auto-register any newly added state in AppSettings
+    if (normalizedUser.state) {
+      const nextStates = collectAvailableStates(this.state.settings.states, [normalizedUser.state]);
+      if (nextStates.length !== this.state.settings.states.length) {
+        this.state.settings = {
+          ...this.state.settings,
+          states: nextStates,
+          driveLinks: {
+            ...(this.state.settings.driveLinks || {}),
+            [normalizedUser.state]:
+              this.state.settings.driveLinks?.[normalizedUser.state] || DATAHOUSE_ROOT_FOLDER_URL,
+          },
+        };
+        this.persistSettingsToServer(this.state.settings);
+      }
+    }
+
+    const emailLower = normalizedUser.email?.trim().toLowerCase() || "";
     const idx = this.state.users.findIndex(
-      (u) => u.uid === user.uid || (emailLower && u.email?.trim().toLowerCase() === emailLower)
+      (u) => u.uid === normalizedUser.uid || (emailLower && u.email?.trim().toLowerCase() === emailLower)
     );
     if (idx >= 0) {
-      this.state.users[idx] = { ...this.state.users[idx], ...user };
+      this.state.users[idx] = { ...this.state.users[idx], ...normalizedUser };
     } else {
-      this.state.users.push(user as AppUser);
+      this.state.users.push(normalizedUser as AppUser);
     }
     this.save();
   }
@@ -524,15 +748,62 @@ class MockStore {
 
   saveVisit(v: Partial<Visit> & { id: string }) {
     const existing = this.state.visits[v.id] || {};
-    const merged = { ...existing, ...v } as Visit;
-    if (merged.submittedAt) merged.submittedAt = reviveTimestamp(merged.submittedAt);
+    const merged: Visit = reviveVisit({
+      ...existing,
+      ...v,
+      updatedAtMs: Date.now(),
+    } as Visit);
+
     this.state.visits[v.id] = merged;
+    if (this.state.deletedVisitIds?.length) {
+      this.state.deletedVisitIds = this.state.deletedVisitIds.filter((id) => id !== v.id);
+    }
+
     this.save();
+    this.persistVisitToServer(merged);
   }
 
   deleteVisit(id: string) {
     delete this.state.visits[id];
+    const delSet = new Set<string>(this.state.deletedVisitIds || []);
+    delSet.add(id);
+    this.state.deletedVisitIds = Array.from(delSet);
+
     this.save();
+    this.deleteVisitOnServer(id);
+  }
+
+  getWeeklyAudits(): WeeklyAuditBatch[] {
+    return Object.values(this.state.weeklyAudits || {}).sort((a, b) =>
+      b.weekKey.localeCompare(a.weekKey)
+    );
+  }
+
+  getWeeklyAudit(weekKey: string): WeeklyAuditBatch | null {
+    return this.state.weeklyAudits?.[weekKey] || null;
+  }
+
+  saveWeeklyAudit(batch: WeeklyAuditBatch) {
+    if (!this.state.weeklyAudits) this.state.weeklyAudits = {};
+    this.state.weeklyAudits[batch.weekKey] = batch;
+    if (this.state.deletedAuditWeekKeys?.length) {
+      this.state.deletedAuditWeekKeys = this.state.deletedAuditWeekKeys.filter(
+        (k) => k !== batch.weekKey
+      );
+    }
+    this.save();
+    this.persistWeeklyAuditToServer(batch);
+  }
+
+  deleteWeeklyAudit(weekKey: string) {
+    if (this.state.weeklyAudits) {
+      delete this.state.weeklyAudits[weekKey];
+    }
+    const delSet = new Set<string>(this.state.deletedAuditWeekKeys || []);
+    delSet.add(weekKey);
+    this.state.deletedAuditWeekKeys = Array.from(delSet);
+    this.save();
+    this.deleteWeeklyAuditOnServer(weekKey);
   }
 
   getSettings(): AppSettings {
@@ -540,8 +811,38 @@ class MockStore {
   }
 
   saveSettings(s: Partial<AppSettings>) {
-    this.state.settings = { ...this.state.settings, ...s };
+    this.state.settings = normalizeSettings({
+      ...this.state.settings,
+      ...s,
+      states: collectAvailableStates(s.states || this.state.settings.states),
+      driveLinks: { ...(this.state.settings.driveLinks || {}), ...(s.driveLinks || {}) },
+      stateLinks: { ...(this.state.settings.stateLinks || {}), ...(s.stateLinks || {}) },
+      activitySheetLinks: {
+        ...(this.state.settings.activitySheetLinks || {}),
+        ...(s.activitySheetLinks || {}),
+      },
+    });
     this.save();
+    this.persistSettingsToServer(this.state.settings);
+  }
+
+  addState(stateName: string): string {
+    const canonical = normalizeStateName(stateName);
+    const states = collectAvailableStates(this.state.settings.states, [canonical]);
+    this.saveSettings({
+      states,
+      driveLinks: {
+        ...(this.state.settings.driveLinks || {}),
+        [canonical]: this.state.settings.driveLinks?.[canonical] || DATAHOUSE_ROOT_FOLDER_URL,
+      },
+      stateLinks: {
+        ...(this.state.settings.stateLinks || {}),
+        [canonical]:
+          this.state.settings.stateLinks?.[canonical] ||
+          DEFAULT_SETTINGS.stateLinks["Uttar Pradesh"],
+      },
+    });
+    return canonical;
   }
 
   getNotifications(userId: string): AppNotification[] {
@@ -572,7 +873,19 @@ class MockStore {
   }
 
   resetToDefault() {
-    localStorage.removeItem(STORAGE_KEY);
+    if (typeof window !== "undefined") {
+      localStorage.removeItem(STORAGE_KEY);
+      for (const oldKey of LEGACY_KEYS) {
+        try {
+          localStorage.removeItem(oldKey);
+        } catch {}
+      }
+      fetch("/api/store-visits", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reset: true }),
+      }).catch(() => {});
+    }
     this.lastSavedJson = "";
     this.state = this.load();
     this.notify();

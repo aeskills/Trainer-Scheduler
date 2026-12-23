@@ -3,18 +3,49 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { fileURLToPath, URL } from "node:url";
-import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 
-const require = createRequire(import.meta.url);
+function localDevApiPlugin() {
+  const DATAHOUSE_ROOT_ID = "1Yup-XHNEFQ8k_1PMLJmj_qmckn27pI0a";
+  const DEFAULT_WEBHOOK_URL =
+    "https://script.google.com/macros/s/AKfycbwWuynLIUZThrjRtkf0dVR0SNRQKtIW3J1g6jweR5YTYGiUyBUWPQ1UnPX4AbNB4ckSAA/exec";
 
-function localMailPlugin() {
+  const readSavedSettings = () => {
+    try {
+      const settingsPath = path.resolve(__dirname, ".data", "settings.json");
+      if (fs.existsSync(settingsPath)) {
+        return JSON.parse(fs.readFileSync(settingsPath, "utf-8") || "{}");
+      }
+    } catch {}
+    return {};
+  };
+
+  const resolveWebhookUrl = (overrideUrl?: string) => {
+    if (overrideUrl && overrideUrl.trim()) return overrideUrl.trim();
+    const saved = readSavedSettings();
+    if (saved?.driveWebhookUrl && String(saved.driveWebhookUrl).trim()) {
+      return String(saved.driveWebhookUrl).trim();
+    }
+    let webhookUrl = process.env.GOOGLE_DRIVE_WEBHOOK_URL || "";
+    if (!webhookUrl) {
+      try {
+        const envPath = path.resolve(__dirname, ".env.development.local");
+        if (fs.existsSync(envPath)) {
+          const content = fs.readFileSync(envPath, "utf-8");
+          const match = content.match(/GOOGLE_DRIVE_WEBHOOK_URL\s*=\s*(.+)/);
+          if (match) webhookUrl = match[1].trim().replace(/['"]/g, "");
+        }
+      } catch {}
+    }
+    return webhookUrl || DEFAULT_WEBHOOK_URL;
+  };
+
   return {
-    name: "local-live-email-sender",
+    name: "local-dev-api",
     configureServer(server: any) {
       server.middlewares.use(async (req: any, res: any, next: any) => {
-        if (req.url === "/api/send-live-otp" && req.method === "POST") {
+        if (req.url === "/api/upload-live-drive" && req.method === "POST") {
           let body = "";
           req.on("data", (chunk: any) => {
             body += chunk;
@@ -22,122 +53,42 @@ function localMailPlugin() {
           req.on("end", async () => {
             try {
               const data = JSON.parse(body || "{}");
-              const toEmail = (data.email || "").trim().toLowerCase();
-              const code = data.code || Math.floor(100000 + Math.random() * 900000).toString();
+              const {
+                fileName,
+                mimeType,
+                base64,
+                state,
+                trainerName,
+                date,
+                schoolName,
+                category,
+                extraIndex,
+                rootFolderId,
+                webhookUrl: payloadWebhook,
+              } = data;
 
-              // Check for app password in process.env or .env.development.local
-              let appPassword = process.env.SMTP_APP_PASSWORD || process.env.VITE_SMTP_APP_PASSWORD || "";
-              if (!appPassword) {
-                try {
-                  const envPath = path.resolve(__dirname, ".env.development.local");
-                  if (fs.existsSync(envPath)) {
-                    const content = fs.readFileSync(envPath, "utf-8");
-                    const match = content.match(/SMTP_APP_PASSWORD\s*=\s*(.+)/);
-                    if (match) appPassword = match[1].trim().replace(/['"]/g, "");
-                  }
-                } catch {
-                  // ignore
-                }
-              }
-
-              if (!appPassword) {
-                res.setHeader("Content-Type", "application/json");
-                res.end(
-                  JSON.stringify({
-                    ok: false,
-                    reason: "NO_APP_PASSWORD",
-                    code,
-                    message: "No Gmail App Password set for aeskills2026@gmail.com",
-                  })
-                );
-                return;
-              }
-
-              // Send real email via nodemailer using aeskills2026@gmail.com
-              const nodemailer = require("../functions/node_modules/nodemailer");
-              const transporter = nodemailer.createTransport({
-                host: "smtp.gmail.com",
-                port: 465,
-                secure: true,
-                auth: {
-                  user: "aeskills2026@gmail.com",
-                  pass: appPassword.replace(/\s+/g, ""),
-                },
-              });
-
-              await transporter.sendMail({
-                from: '"TrainerPlan" <aeskills2026@gmail.com>',
-                to: toEmail,
-                subject: `Your TrainerPlan Login Code: ${code}`,
-                html: `
-                  <div style="font-family: Arial, sans-serif; padding: 24px; max-width: 500px; margin: auto; border: 1px solid #e2e8f0; border-radius: 16px;">
-                    <h2 style="color: #6d28d9; margin-top: 0;">TrainerPlan Field Access</h2>
-                    <p style="font-size: 14px; color: #475569;">Hello,</p>
-                    <p style="font-size: 14px; color: #475569;">Use the one-time verification code below to sign in:</p>
-                    <div style="font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #1e1b4b; background: #f3f0ff; padding: 16px; text-align: center; border-radius: 12px; margin: 16px 0;">
-                      ${code}
-                    </div>
-                    <p style="font-size: 12px; color: #94a3b8;">This code is valid for 5 minutes. Do not share it with anyone.</p>
-                  </div>
-                `,
-              });
-
-              res.setHeader("Content-Type", "application/json");
-              res.end(
-                JSON.stringify({
-                  ok: true,
-                  code,
-                  message: `Real email with code ${code} sent to ${toEmail}!`,
-                })
-              );
-            } catch (err: any) {
-              console.error("Local email error:", err);
-              res.setHeader("Content-Type", "application/json");
-              res.end(JSON.stringify({ ok: false, error: err.message }));
-            }
-          });
-        } else if (req.url === "/api/upload-live-drive" && req.method === "POST") {
-          let body = "";
-          req.on("data", (chunk: any) => {
-            body += chunk;
-          });
-          req.on("end", async () => {
-            try {
-              const data = JSON.parse(body || "{}");
-              const { fileName, mimeType, base64, state, trainerName, date } = data;
-
-              let webhookUrl = process.env.GOOGLE_DRIVE_WEBHOOK_URL || "";
-              if (!webhookUrl) {
-                try {
-                  const envPath = path.resolve(__dirname, ".env.development.local");
-                  if (fs.existsSync(envPath)) {
-                    const content = fs.readFileSync(envPath, "utf-8");
-                    const match = content.match(/GOOGLE_DRIVE_WEBHOOK_URL\s*=\s*(.+)/);
-                    if (match) webhookUrl = match[1].trim().replace(/['"]/g, "");
-                  }
-                } catch {}
-              }
-
-              const folderIdMap: Record<string, string> = {
-                UP: "1XISxYlTtcbOOtL3zMM27BsVZFv0zZ9Zt",
-                Delhi: "1tLXE5QQ-OMbW0GovbGnFDQf7iNswNiz3",
-                UK: "1Ef6U5bfCbJw5Vw7uZB4Vu8VxopOpR_ks",
-              };
-              const targetFolderId = folderIdMap[state] || folderIdMap.UP;
+              const webhookUrl = resolveWebhookUrl(payloadWebhook);
+              const saved = readSavedSettings();
+              const targetRootId = rootFolderId || saved?.datahouseRootFolderId || DATAHOUSE_ROOT_ID;
 
               if (webhookUrl) {
                 const resp = await fetch(webhookUrl, {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
-                    folderId: targetFolderId,
+                    action: "uploadPhoto",
+                    rootFolderId: targetRootId,
                     fileName,
                     mimeType,
                     base64,
                     state,
                     trainerName,
                     date,
+                    schoolName,
+                    category,
+                    extraIndex,
                   }),
+                  redirect: "follow",
                 });
                 const result = await resp.json();
                 res.setHeader("Content-Type", "application/json");
@@ -150,8 +101,8 @@ function localMailPlugin() {
                 JSON.stringify({
                   ok: false,
                   reason: "DRIVE_NOT_CONFIGURED",
-                  folderId: targetFolderId,
-                  message: "No GOOGLE_DRIVE_WEBHOOK_URL set in web/.env.development.local",
+                  rootFolderId: targetRootId,
+                  message: "Configure Drive Webhook URL in Admin Settings or web/.env.development.local",
                 })
               );
             } catch (err: any) {
@@ -160,6 +111,122 @@ function localMailPlugin() {
               res.end(JSON.stringify({ ok: false, error: err.message }));
             }
           });
+        } else if (req.url === "/api/provision-drive-folder" && req.method === "POST") {
+          let body = "";
+          req.on("data", (chunk: any) => {
+            body += chunk;
+          });
+          req.on("end", async () => {
+            try {
+              const data = JSON.parse(body || "{}");
+              const webhookUrl = resolveWebhookUrl(data.webhookUrl);
+              const saved = readSavedSettings();
+              const targetRootId = data.rootFolderId || saved?.datahouseRootFolderId || DATAHOUSE_ROOT_ID;
+
+              if (!webhookUrl) {
+                res.setHeader("Content-Type", "application/json");
+                res.end(
+                  JSON.stringify({
+                    ok: false,
+                    reason: "DRIVE_NOT_CONFIGURED",
+                    rootFolderId: targetRootId,
+                    message: "No Drive Webhook URL configured yet.",
+                  })
+                );
+                return;
+              }
+
+              if (data.action === "testConnection") {
+                const sep = webhookUrl.includes("?") ? "&" : "?";
+                const resp = await fetch(`${webhookUrl}${sep}rootFolderId=${encodeURIComponent(targetRootId)}`, {
+                  method: "GET",
+                  redirect: "follow",
+                });
+                const result = await resp.json();
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify(result));
+                return;
+              }
+
+              const resp = await fetch(webhookUrl, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  ...data,
+                  action: data.action || "provisionTrainer",
+                  rootFolderId: targetRootId,
+                }),
+                redirect: "follow",
+              });
+              const result = await resp.json();
+              res.setHeader("Content-Type", "application/json");
+              res.end(JSON.stringify(result));
+            } catch (err: any) {
+              console.error("Drive folder provision error:", err);
+              res.setHeader("Content-Type", "application/json");
+              res.end(JSON.stringify({ ok: false, error: err.message }));
+            }
+          });
+        } else if (req.url === "/api/delete-live-drive" && req.method === "POST") {
+          let body = "";
+          req.on("data", (chunk: any) => {
+            body += chunk;
+          });
+          req.on("end", async () => {
+            try {
+              const data = JSON.parse(body || "{}");
+              const webhookUrl = resolveWebhookUrl(data.webhookUrl);
+              if (!webhookUrl || !data.fileId) {
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify({ ok: true, skipped: true }));
+                return;
+              }
+              const resp = await fetch(webhookUrl, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "deletePhoto", fileId: data.fileId }),
+                redirect: "follow",
+              });
+              const result = await resp.json();
+              res.setHeader("Content-Type", "application/json");
+              res.end(JSON.stringify(result));
+            } catch (err: any) {
+              res.setHeader("Content-Type", "application/json");
+              res.end(JSON.stringify({ ok: false, error: err.message }));
+            }
+          });
+        } else if (req.url === "/api/store-settings") {
+          const dataDir = path.resolve(__dirname, ".data");
+          const settingsFile = path.resolve(dataDir, "settings.json");
+
+          if (req.method === "GET") {
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify(readSavedSettings()));
+            return;
+          }
+
+          if (req.method === "POST") {
+            let body = "";
+            req.on("data", (chunk: any) => { body += chunk; });
+            req.on("end", () => {
+              try {
+                const payload = JSON.parse(body || "{}");
+                if (!fs.existsSync(dataDir)) {
+                  fs.mkdirSync(dataDir, { recursive: true });
+                }
+                const merged = { ...readSavedSettings(), ...payload };
+                fs.writeFileSync(settingsFile, JSON.stringify(merged, null, 2), "utf-8");
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify({ ok: true }));
+              } catch (err: any) {
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify({ ok: false, error: err.message }));
+              }
+            });
+            return;
+          }
+
+          next();
         } else if (req.url === "/api/submit-sheet-links" && req.method === "POST") {
           let body = "";
           req.on("data", (chunk: any) => {
@@ -170,21 +237,13 @@ function localMailPlugin() {
               const data = JSON.parse(body || "{}");
               const { state, trainerName, date, displayDate, schoolName, links } = data;
 
-              let webhookUrl = process.env.GOOGLE_DRIVE_WEBHOOK_URL || "";
-              if (!webhookUrl) {
-                try {
-                  const envPath = path.resolve(__dirname, ".env.development.local");
-                  if (fs.existsSync(envPath)) {
-                    const content = fs.readFileSync(envPath, "utf-8");
-                    const match = content.match(/GOOGLE_DRIVE_WEBHOOK_URL\s*=\s*(.+)/);
-                    if (match) webhookUrl = match[1].trim().replace(/['"]/g, "");
-                  }
-                } catch {}
-              }
+              const webhookUrl = resolveWebhookUrl();
 
               const sheetUrlMap: Record<string, string> = {
                 Delhi: "https://docs.google.com/spreadsheets/d/1DLLKjvoUoo0DO45w3EZJGMBQfJfUztDY4W8tfNnr2uw/edit?usp=sharing",
+                "Uttar Pradesh": "https://docs.google.com/spreadsheets/d/1Em3sqjwpjDO-dLffBrdNL5GDB3GxU3UBPMW5Qs3w3a8/edit?usp=drivesdk",
                 UP: "https://docs.google.com/spreadsheets/d/1Em3sqjwpjDO-dLffBrdNL5GDB3GxU3UBPMW5Qs3w3a8/edit?usp=drivesdk",
+                Uttarakhand: "https://docs.google.com/spreadsheets/d/1lSU9ZybieHdrja7jgcHETfouwvraljRQJm50lBI4EJU/edit?usp=drive_link",
                 UK: "https://docs.google.com/spreadsheets/d/1lSU9ZybieHdrja7jgcHETfouwvraljRQJm50lBI4EJU/edit?usp=drive_link",
               };
               const targetSheetUrl = sheetUrlMap[state] || sheetUrlMap.Delhi;
@@ -338,6 +397,209 @@ function localMailPlugin() {
           }
 
           next();
+        } else if (req.url === "/api/store-visits") {
+          // Persist visits outside src/ (.data/visits.json) so visits survive restarts/browsers with ZERO HMR reloads
+          const dataDir = path.resolve(__dirname, ".data");
+          const visitsFile = path.resolve(dataDir, "visits.json");
+
+          const readStore = () => {
+            try {
+              if (fs.existsSync(visitsFile)) {
+                const parsed = JSON.parse(fs.readFileSync(visitsFile, "utf-8") || "{}");
+                return {
+                  visits: parsed && typeof parsed.visits === "object" && parsed.visits ? parsed.visits : {},
+                  deletedVisitIds: Array.isArray(parsed?.deletedVisitIds) ? parsed.deletedVisitIds : [],
+                };
+              }
+            } catch {}
+            return { visits: {}, deletedVisitIds: [] as string[] };
+          };
+
+          const writeStore = (store: { visits: Record<string, any>; deletedVisitIds: string[] }) => {
+            try {
+              if (!fs.existsSync(dataDir)) {
+                fs.mkdirSync(dataDir, { recursive: true });
+              }
+              fs.writeFileSync(visitsFile, JSON.stringify(store, null, 2), "utf-8");
+            } catch (err) {
+              console.error("Failed to write visits.json:", err);
+            }
+          };
+
+          if (req.method === "GET") {
+            const data = readStore();
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify(data));
+            return;
+          }
+
+          if (req.method === "POST") {
+            let body = "";
+            req.on("data", (chunk: any) => { body += chunk; });
+            req.on("end", () => {
+              try {
+                const payload = JSON.parse(body || "{}");
+                const store = readStore();
+
+                if (payload.reset === true) {
+                  const empty = { visits: {}, deletedVisitIds: [] as string[] };
+                  writeStore(empty);
+                  res.setHeader("Content-Type", "application/json");
+                  res.end(JSON.stringify({ ok: true }));
+                  return;
+                }
+
+                if (payload.visit && payload.visit.id) {
+                  const v = payload.visit;
+                  store.visits[v.id] = { ...(store.visits[v.id] || {}), ...v };
+                  store.deletedVisitIds = store.deletedVisitIds.filter((id: string) => id !== v.id);
+                } else if (payload.visits && typeof payload.visits === "object") {
+                  for (const [id, v] of Object.entries<any>(payload.visits)) {
+                    if (!v || !id) continue;
+                    const existing = store.visits[id];
+                    if (!existing || (v.updatedAtMs || 0) >= (existing.updatedAtMs || 0)) {
+                      store.visits[id] = v;
+                    }
+                  }
+                  if (Array.isArray(payload.deletedVisitIds)) {
+                    const delSet = new Set<string>([...store.deletedVisitIds, ...payload.deletedVisitIds]);
+                    for (const id of delSet) {
+                      if (!payload.visits[id]) delete store.visits[id];
+                    }
+                    store.deletedVisitIds = Array.from(delSet);
+                  }
+                }
+
+                writeStore(store);
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify({ ok: true }));
+              } catch (err: any) {
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify({ ok: false, error: err.message }));
+              }
+            });
+            return;
+          }
+
+          if (req.method === "DELETE") {
+            let body = "";
+            req.on("data", (chunk: any) => { body += chunk; });
+            req.on("end", () => {
+              try {
+                const { id } = JSON.parse(body || "{}");
+                const store = readStore();
+                if (id) {
+                  delete store.visits[id];
+                  if (!store.deletedVisitIds.includes(id)) {
+                    store.deletedVisitIds.push(id);
+                  }
+                  writeStore(store);
+                }
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify({ ok: true }));
+              } catch (err: any) {
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify({ ok: false, error: err.message }));
+              }
+            });
+            return;
+          }
+
+          next();
+        } else if (req.url === "/api/weekly-audits") {
+          // Persist weekly audited Excel uploads outside src/ (.data/weeklyAudits.json) with ZERO HMR reloads
+          const dataDir = path.resolve(__dirname, ".data");
+          const auditsFile = path.resolve(dataDir, "weeklyAudits.json");
+
+          const readAudits = () => {
+            try {
+              if (fs.existsSync(auditsFile)) {
+                const parsed = JSON.parse(fs.readFileSync(auditsFile, "utf-8") || "{}");
+                return {
+                  audits: parsed && typeof parsed.audits === "object" && parsed.audits ? parsed.audits : {},
+                  deletedWeekKeys: Array.isArray(parsed?.deletedWeekKeys) ? parsed.deletedWeekKeys : [],
+                };
+              }
+            } catch {}
+            return { audits: {}, deletedWeekKeys: [] as string[] };
+          };
+
+          const writeAudits = (store: { audits: Record<string, any>; deletedWeekKeys: string[] }) => {
+            try {
+              if (!fs.existsSync(dataDir)) {
+                fs.mkdirSync(dataDir, { recursive: true });
+              }
+              fs.writeFileSync(auditsFile, JSON.stringify(store, null, 2), "utf-8");
+            } catch (err) {
+              console.error("Failed to write weeklyAudits.json:", err);
+            }
+          };
+
+          if (req.method === "GET") {
+            const data = readAudits();
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify(data));
+            return;
+          }
+
+          if (req.method === "POST") {
+            let body = "";
+            req.on("data", (chunk: any) => { body += chunk; });
+            req.on("end", () => {
+              try {
+                const payload = JSON.parse(body || "{}");
+                const store = readAudits();
+
+                if (payload.batch && payload.batch.weekKey) {
+                  const key = payload.batch.weekKey;
+                  store.audits[key] = payload.batch;
+                  store.deletedWeekKeys = store.deletedWeekKeys.filter((k: string) => k !== key);
+                } else if (payload.audits && typeof payload.audits === "object") {
+                  for (const [k, b] of Object.entries<any>(payload.audits)) {
+                    if (!b || !k) continue;
+                    const existing = store.audits[k];
+                    if (!existing || (b.uploadedAt || 0) >= (existing.uploadedAt || 0)) {
+                      store.audits[k] = b;
+                    }
+                  }
+                }
+
+                writeAudits(store);
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify({ ok: true }));
+              } catch (err: any) {
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify({ ok: false, error: err.message }));
+              }
+            });
+            return;
+          }
+
+          if (req.method === "DELETE") {
+            let body = "";
+            req.on("data", (chunk: any) => { body += chunk; });
+            req.on("end", () => {
+              try {
+                const { weekKey } = JSON.parse(body || "{}");
+                const store = readAudits();
+                if (weekKey) {
+                  delete store.audits[weekKey];
+                  if (!store.deletedWeekKeys.includes(weekKey)) {
+                    store.deletedWeekKeys.push(weekKey);
+                  }
+                  writeAudits(store);
+                }
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify({ ok: true }));
+              } catch (err: any) {
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify({ ok: false, error: err.message }));
+              }
+            });
+            return;
+          }
+
+          next();
         } else {
           next();
         }
@@ -351,7 +613,7 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
-    localMailPlugin(),
+    localDevApiPlugin(),
     VitePWA({
       strategies: "injectManifest",
       srcDir: "src",

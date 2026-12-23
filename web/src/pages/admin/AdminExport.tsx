@@ -1,13 +1,15 @@
 import React, { useState, useEffect } from "react";
 import { Download, FileSpreadsheet, FileText, Calendar, Filter, Users, MapPin } from "lucide-react";
-import { fetchAllTrainers, fetchVisitsWithFilter, exportVisitsToSpreadsheet } from "../../services/adminApi";
-import { AppUser, Visit } from "../../types";
+import { fetchAllTrainers, fetchVisitsWithFilter, getAppSettings, exportVisitsToSpreadsheet } from "../../services/adminApi";
+import { AppSettings, AppUser, Visit } from "../../types";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { formatISTDate, getNowInIST, dateKeyFromStr } from "../../lib/dates";
+import { collectAvailableStates } from "../../lib/driveConfig";
 
 export const AdminExport: React.FC = () => {
   const [trainers, setTrainers] = useState<AppUser[]>([]);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
   const [startDate, setStartDate] = useState<string>(() => {
     const d = getNowInIST();
     d.setDate(1); // 1st of current month
@@ -23,11 +25,17 @@ export const AdminExport: React.FC = () => {
 
   useEffect(() => {
     async function loadTrainers() {
-      const list = await fetchAllTrainers();
+      const [list, appSettings] = await Promise.all([fetchAllTrainers(), getAppSettings()]);
       setTrainers(list);
+      setSettings(appSettings);
     }
     loadTrainers();
   }, []);
+
+  const availableStates = collectAvailableStates(
+    settings?.states,
+    trainers.map((t) => t.state)
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -111,10 +119,12 @@ export const AdminExport: React.FC = () => {
               onChange={(e) => setStateFilter(e.target.value)}
               className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm"
             >
-              <option value="ALL">All States</option>
-              <option value="UP">UP</option>
-              <option value="UK">UK</option>
-              <option value="Delhi">Delhi</option>
+              <option value="ALL">All States ({availableStates.length})</option>
+              {availableStates.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
             </select>
           </div>
 

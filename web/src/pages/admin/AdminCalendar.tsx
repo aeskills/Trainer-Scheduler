@@ -27,6 +27,12 @@ import { Button } from "../../components/ui/Button";
 import { Modal } from "../../components/ui/Modal";
 import { Input } from "../../components/ui/Input";
 import { formatISTDate, getNowInIST, displayDate } from "../../lib/dates";
+import {
+  collectAvailableStates,
+  DATAHOUSE_ROOT_FOLDER_URL,
+  lookupStateMapValue,
+  normalizeStateName,
+} from "../../lib/driveConfig";
 
 export const AdminCalendar: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -108,10 +114,14 @@ export const AdminCalendar: React.FC = () => {
   }, [selectedTrainerId]);
 
   const selectedTrainer = trainers.find((t) => t.uid === selectedTrainerId) || trainers[0] || null;
+  const availableStates = collectAvailableStates(
+    settings?.states,
+    trainers.map((t) => t.state)
+  );
 
   // Filter trainers for dropdown based on state
   const filteredTrainers = trainers.filter(
-    (t) => stateFilter === "ALL" || t.state === stateFilter
+    (t) => stateFilter === "ALL" || normalizeStateName(t.state) === normalizeStateName(stateFilter)
   );
 
   const handleTrainerChange = (uid: string) => {
@@ -253,11 +263,11 @@ export const AdminCalendar: React.FC = () => {
         {/* State Filter Pills & Trainer Dropdown Row */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800 items-center">
           {/* State filter */}
-          <div className="md:col-span-4 flex items-center gap-1.5">
+          <div className="md:col-span-5 flex items-center gap-1.5 flex-wrap">
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider shrink-0 mr-1">
               Region:
             </span>
-            {["ALL", "UP", "UK", "Delhi"].map((st) => (
+            {["ALL", ...availableStates].map((st) => (
               <button
                 key={st}
                 onClick={() => setStateFilter(st)}
@@ -273,7 +283,7 @@ export const AdminCalendar: React.FC = () => {
           </div>
 
           {/* Trainer Selector Dropdown */}
-          <div className="md:col-span-8 flex items-center gap-3">
+          <div className="md:col-span-7 flex items-center gap-3">
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider shrink-0">
               Select Trainer:
             </span>
@@ -320,20 +330,23 @@ export const AdminCalendar: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
-              {settings?.driveLinks?.[selectedTrainer.state] && (
+              <a
+                href={
+                  selectedTrainer.driveFolderUrl ||
+                  lookupStateMapValue(settings?.driveLinks, selectedTrainer.state) ||
+                  settings?.datahouseRootUrl ||
+                  DATAHOUSE_ROOT_FOLDER_URL
+                }
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-xs transition-colors backdrop-blur-sm"
+              >
+                <span>📁 Drive Folder</span>
+                <ExternalLink className="w-3 h-3 text-violet-200" />
+              </a>
+              {lookupStateMapValue(settings?.stateLinks, selectedTrainer.state) && (
                 <a
-                  href={settings.driveLinks[selectedTrainer.state]}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-xs transition-colors backdrop-blur-sm"
-                >
-                  <span>📁 Drive Folder</span>
-                  <ExternalLink className="w-3 h-3 text-violet-200" />
-                </a>
-              )}
-              {settings?.stateLinks?.[selectedTrainer.state] && (
-                <a
-                  href={settings.stateLinks[selectedTrainer.state]}
+                  href={lookupStateMapValue(settings?.stateLinks, selectedTrainer.state)}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-xs transition-colors backdrop-blur-sm"
@@ -432,22 +445,40 @@ export const AdminCalendar: React.FC = () => {
                             {/* Photo Previews */}
                             {schoolPhotos.length > 0 && (
                               <div className="flex items-center gap-2 pt-1 overflow-x-auto">
-                                {schoolPhotos.map((p, pIdx) => (
-                                  <a
-                                    key={p.id || pIdx}
-                                    href={p.link}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="block w-14 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 relative shrink-0 group"
-                                  >
-                                    <img
-                                      src={p.thumbUrl}
-                                      alt="School photo"
-                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                                    />
-                                    <ExternalLink className="w-3 h-3 text-white absolute bottom-1 right-1 drop-shadow" />
-                                  </a>
-                                ))}
+                                {schoolPhotos.map((p, pIdx) => {
+                                  const catTag =
+                                    p.category === "entry"
+                                      ? "Entry"
+                                      : p.category === "exit"
+                                      ? "Exit"
+                                      : "Extra";
+                                  const catCls =
+                                    p.category === "entry"
+                                      ? "bg-violet-600/90 text-white"
+                                      : p.category === "exit"
+                                      ? "bg-indigo-600/90 text-white"
+                                      : "bg-slate-800/85 text-slate-100";
+                                  return (
+                                    <a
+                                      key={p.id || pIdx}
+                                      href={p.link}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="block w-16 h-16 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 relative shrink-0 group"
+                                      title={`${catTag}: ${p.fileName}`}
+                                    >
+                                      <img
+                                        src={p.thumbUrl}
+                                        alt={p.fileName}
+                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                      />
+                                      <span className={`absolute top-1 left-1 px-1 py-0.2 rounded text-[9px] font-bold ${catCls}`}>
+                                        {catTag}
+                                      </span>
+                                      <ExternalLink className="w-3 h-3 text-white absolute bottom-1 right-1 drop-shadow" />
+                                    </a>
+                                  );
+                                })}
                               </div>
                             )}
                           </div>

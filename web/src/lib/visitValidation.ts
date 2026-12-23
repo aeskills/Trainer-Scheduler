@@ -45,8 +45,15 @@ export function validateForSubmit(visit: Pick<Visit, "schools" | "photos" | "ado
     }
 
     const photoList = visit.photos?.[s.id] || [];
-    if (photoList.length < 1) {
-      missing.push(`${label}: At least 1 photo uploaded`);
+    const hasEntryPhoto = photoList.some((p) => p.category === "entry");
+    const hasExitPhoto = photoList.some((p) => p.category === "exit");
+
+    if (!hasEntryPhoto) {
+      missing.push(`${label}: Entry photo required`);
+    }
+
+    if (!hasExitPhoto) {
+      missing.push(`${label}: Exit photo required`);
     }
 
     if (

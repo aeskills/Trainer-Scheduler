@@ -11,11 +11,19 @@ import {
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { auth, db, functions } from "../lib/firebase";
-import { Photo, School, Visit } from "../types";
-import { compressImage } from "../lib/imageCompress";
+import { Photo, PhotoCategory, School, Visit } from "../types";
+import { compressImage, createThumbnailDataUrl } from "../lib/imageCompress";
 import { mockStore } from "../lib/mockStore";
 import { validateForSubmit } from "../lib/visitValidation";
 import { formatISTDate, getNowInIST, dateKeyFromStr } from "../lib/dates";
+import {
+  buildDrivePhotoFileName,
+  DATAHOUSE_ROOT_FOLDER_ID,
+  DATAHOUSE_ROOT_FOLDER_URL,
+  getNextExtraPhotoIndex,
+  lookupStateMapValue,
+  normalizeStateName,
+} from "../lib/driveConfig";
 
 const isDemo =
   import.meta.env.VITE_DEMO_MODE === "true" ||
@@ -61,6 +69,7 @@ export function subscribeToMonthVisits(
 /** Get a single visit by ID */
 export async function getVisit(visitId: string): Promise<Visit | null> {
   if (isDemo) {
+    await mockStore.ready();
     return mockStore.getVisit(visitId);
   }
   const ref = doc(db, "visits", visitId);
@@ -130,14 +139,21 @@ export interface UploadPhotoOptions {
   schoolName?: string;
   exactFileName?: string;
   photoNumber?: number;
+  extraIndex?: number;
+  category?: PhotoCategory;
+  currentSchools?: School[];
   trainerName?: string;
   date?: string;
   state?: string;
 }
 
 /**
- * Upload a photo using the /uploadPhoto HTTP endpoint with client-side compression
- * and progress tracking.
+ * Upload a photo into the Trainer Scheduler Portal Datahouse:
+ *   Datahouse Root -> {State Name} -> {Trainer Name} -> {DD/MM/YYYY} (created LAZILY here ONLY on upload!)
+ * File naming:
+ *   - entry -> EntryImage_{SchoolName}.jpg
+ *   - exit  -> ExitImage_{SchoolName}.jpg
+ *   - extra -> 01_{SchoolName}.jpg, 02_{SchoolName}.jpg, ...
  */
 export async function uploadPhotoWithProgress(
   visitId: string,
@@ -151,17 +167,29 @@ export async function uploadPhotoWithProgress(
       ? { schoolName: optionsOrSchoolName }
       : optionsOrSchoolName || {};
 
+  const category: PhotoCategory = options.category || "extra";
   const visit = mockStore.getVisit(visitId);
   const trainer = mockStore.getCurrentUser();
-  const school = visit?.schools?.find((s) => s.id === schoolId);
+  const school =
+    options.currentSchools?.find((s) => s.id === schoolId) ||
+    visit?.schools?.find((s) => s.id === schoolId);
   const rawSchool = (options.schoolName || school?.name || "School").trim();
-  const schoolPrefix = rawSchool
-    .replace(/[\\/:*?"<>|#%&',.]+/g, "")
-    .replace(/\s+/g, "_")
-    .slice(0, 50) || "School";
-  
-  const count = options.photoNumber || (visit?.photoCounters?.[schoolId] || 0) + 1;
-  let fileName = options.exactFileName || `${schoolPrefix}_${count}.jpg`;
+
+  const existingSchoolPhotos = visit?.photos?.[schoolId] || [];
+  const extraIndex =
+    category === "extra"
+      ? options.extraIndex || getNextExtraPhotoIndex(existingSchoolPhotos)
+      : undefined;
+  const count = options.photoNumber || (visit?.photoCounters?.[schoolId] || existingSchoolPhotos.length) + 1;
+
+  let fileName =
+    options.exactFileName ||
+    buildDrivePhotoFileName({
+      schoolName: rawSchool,
+      category,
+      extraIndex,
+      ext: "jpg",
+    });
   if (!fileName.toLowerCase().endsWith(".jpg")) {
     fileName = fileName.replace(/\.[^/.]+$/, "") + ".jpg";
   }
@@ -179,9 +207,15 @@ export async function uploadPhotoWithProgress(
     date = formatISTDate(getNowInIST());
   }
 
-  const state = options.state || visit?.state || trainer?.state || "Delhi";
+  const state = normalizeStateName(options.state || visit?.state || trainer?.state || "Delhi");
   const settings = mockStore.getSettings();
-  const stateFolderUrl = settings.driveLinks?.[state] || "https://drive.google.com";
+  const rootFolderId = settings.datahouseRootFolderId || DATAHOUSE_ROOT_FOLDER_ID;
+  const webhookUrl = (settings.driveWebhookUrl || "").trim();
+  const fallbackDriveUrl =
+    trainer?.driveFolderUrl ||
+    lookupStateMapValue(settings.driveLinks, state) ||
+    settings.datahouseRootUrl ||
+    DATAHOUSE_ROOT_FOLDER_URL;
 
   if (isDemo) {
     if (onProgress) onProgress(20);
@@ -189,11 +223,15 @@ export async function uploadPhotoWithProgress(
     const compressedBlob = await compressImage(file);
     if (onProgress) onProgress(50);
 
-    let driveLink = stateFolderUrl;
+    let driveLink = fallbackDriveUrl;
     let driveFileId = `drive_${Date.now()}`;
-    let thumbUrl = URL.createObjectURL(compressedBlob);
+    // Use persistent compressed JPEG data URL instead of ephemeral blob: URL so thumbnails survive reloads
+    let thumbUrl = await createThumbnailDataUrl(compressedBlob);
+    if (!thumbUrl) {
+      thumbUrl = URL.createObjectURL(compressedBlob);
+    }
 
-    // Try live Drive upload endpoint
+    // Try live Drive upload endpoint (local Vite proxy -> Apps Script webhook, or direct webhook on static hosting)
     try {
       const reader = new FileReader();
       const base64Promise = new Promise<string>((res, rej) => {
@@ -206,25 +244,69 @@ export async function uploadPhotoWithProgress(
       });
       const base64 = await base64Promise;
 
-      const resp = await fetch("/api/upload-live-drive", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fileName,
-          mimeType: compressedBlob.type || "image/jpeg",
-          base64,
-          state,
-          trainerName,
-          date,
-        }),
-      });
-      const result = await resp.json();
-      if (result.ok && result.link) {
+      const uploadPayload = {
+        action: "uploadPhoto",
+        rootFolderId,
+        webhookUrl,
+        fileName,
+        mimeType: compressedBlob.type || "image/jpeg",
+        base64,
+        state,
+        trainerName,
+        date,
+        schoolName: rawSchool,
+        category,
+        extraIndex,
+      };
+
+      let result: any = null;
+      try {
+        const resp = await fetch("/api/upload-live-drive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(uploadPayload),
+        });
+        const ct = resp.headers?.get?.("content-type") || "";
+        if (resp.ok && ct.includes("application/json")) {
+          result = await resp.json();
+        }
+      } catch {
+        // Static hosting fallback below
+      }
+
+      if ((!result || result.reason === "DRIVE_NOT_CONFIGURED") && webhookUrl) {
+        const directResp = await fetch(webhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify(uploadPayload),
+        });
+        result = await directResp.json();
+      }
+
+      if (result?.ok && result.link) {
         driveLink = result.link;
         driveFileId = result.fileId || driveFileId;
         if (result.thumbUrl) thumbUrl = result.thumbUrl;
         if (result.fileName) fileName = result.fileName;
-      } else if (!result.ok && result.error) {
+
+        // Cache exact Trainer & State Drive links returned from live Drive
+        if (trainer?.uid && result.trainerFolderUrl && trainer.driveFolderUrl !== result.trainerFolderUrl) {
+          mockStore.saveUser({
+            uid: trainer.uid,
+            driveFolderId: result.trainerFolderId,
+            driveFolderUrl: result.trainerFolderUrl,
+            stateDriveFolderUrl: result.stateFolderUrl,
+          });
+        }
+        if (result.stateFolderUrl) {
+          mockStore.saveSettings({
+            driveLinks: {
+              ...(settings.driveLinks || {}),
+              [state]: result.stateFolderUrl,
+            },
+          });
+        }
+      } else if (result && !result.ok && result.error) {
         console.error("Live Drive upload failed from Apps Script:", result.error);
         throw new Error(result.error);
       }
@@ -232,7 +314,7 @@ export async function uploadPhotoWithProgress(
       if (uploadErr.message && uploadErr.message.includes("Exception:")) {
         throw uploadErr;
       }
-      // Local fallback if network fetch itself failed
+      // Local fallback if Drive webhook is not configured
     }
 
     if (onProgress) onProgress(100);
@@ -241,21 +323,37 @@ export async function uploadPhotoWithProgress(
       id: `p_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       driveFileId,
       fileName,
+      category,
       link: driveLink,
       thumbUrl,
       uploadedAt: Date.now(),
       uploadedBy: trainerName,
     };
 
+    const schoolsToSave =
+      options.currentSchools && options.currentSchools.length > 0
+        ? options.currentSchools
+        : visit?.schools && visit.schools.length > 0
+        ? visit.schools
+        : [{ id: schoolId, name: rawSchool, targetStudents: null, trainedStudents: null }];
+
     if (visit) {
       const existingPhotos = visit.photos?.[schoolId] || [];
-      const updatedPhotos = { ...(visit.photos || {}), [schoolId]: [...existingPhotos, photo] };
+      // For entry/exit slots, replace any prior photo in that same slot so each slot holds 1 clean proof photo
+      const filteredExisting =
+        category === "entry" || category === "exit"
+          ? existingPhotos.filter((p) => p.category !== category)
+          : existingPhotos;
+      const updatedSchoolList = [...filteredExisting, photo];
+      const updatedPhotos = { ...(visit.photos || {}), [schoolId]: updatedSchoolList };
+      const totalPhotoCount = Object.values(updatedPhotos).reduce((sum, arr) => sum + arr.length, 0);
       const updatedCounters = { ...(visit.photoCounters || {}), [schoolId]: count };
       mockStore.saveVisit({
         id: visitId,
+        schools: schoolsToSave,
         photos: updatedPhotos,
         photoCounters: updatedCounters,
-        photoCount: (visit.photoCount || 0) + 1,
+        photoCount: totalPhotoCount,
       });
     } else {
       mockStore.saveVisit({
@@ -266,10 +364,11 @@ export async function uploadPhotoWithProgress(
         date,
         dateKey: dateKeyFromStr(date),
         status: "PLANNED",
-        schools: [{ id: schoolId, name: rawSchool, targetStudents: null, trainedStudents: null }],
+        schools: schoolsToSave,
         photos: { [schoolId]: [photo] },
         photoCounters: { [schoolId]: count },
         photoCount: 1,
+        adobeGalleryDone: false,
       });
     }
     return photo;
@@ -290,8 +389,8 @@ export async function uploadPhotoWithProgress(
     const region = import.meta.env.VITE_FUNCTIONS_REGION || "asia-south1";
 
     const url = isEmulator
-      ? `http://${host}:5001/${projectId}/${region}/uploadPhoto?visitId=${encodeURIComponent(visitId)}&schoolId=${encodeURIComponent(schoolId)}`
-      : `https://${region}-${projectId}.cloudfunctions.net/uploadPhoto?visitId=${encodeURIComponent(visitId)}&schoolId=${encodeURIComponent(schoolId)}`;
+      ? `http://${host}:5001/${projectId}/${region}/uploadPhoto?visitId=${encodeURIComponent(visitId)}&schoolId=${encodeURIComponent(schoolId)}&category=${encodeURIComponent(category)}`
+      : `https://${region}-${projectId}.cloudfunctions.net/uploadPhoto?visitId=${encodeURIComponent(visitId)}&schoolId=${encodeURIComponent(schoolId)}&category=${encodeURIComponent(category)}`;
 
     xhr.open("POST", url, true);
     xhr.setRequestHeader("Authorization", `Bearer ${idToken}`);
@@ -327,17 +426,40 @@ export async function uploadPhotoWithProgress(
   });
 }
 
-/** Delete a photo from visit and trash it on Google Drive */
+/** Delete a photo from visit, trash it on Google Drive, and auto-clean empty date folder */
 export async function deletePhotoCallable(visitId: string, schoolId: string, photoId: string): Promise<void> {
   if (isDemo) {
     const visit = mockStore.getVisit(visitId);
     if (visit && visit.photos?.[schoolId]) {
+      const removed = visit.photos[schoolId].find((p) => p.id === photoId);
       const remaining = visit.photos[schoolId].filter((p) => p.id !== photoId);
+      const updatedPhotos = { ...visit.photos, [schoolId]: remaining };
+      const totalCount = Object.values(updatedPhotos).reduce((sum, arr) => sum + arr.length, 0);
       mockStore.saveVisit({
         id: visitId,
-        photos: { ...visit.photos, [schoolId]: remaining },
-        photoCount: Math.max(0, (visit.photoCount || 1) - 1),
+        photos: updatedPhotos,
+        photoCount: totalCount,
       });
+
+      if (removed?.driveFileId && !removed.driveFileId.startsWith("drive_")) {
+        const settings = mockStore.getSettings();
+        const webhookUrl = (settings.driveWebhookUrl || "").trim();
+        try {
+          await fetch("/api/delete-live-drive", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ fileId: removed.driveFileId, webhookUrl }),
+          });
+        } catch {
+          if (webhookUrl) {
+            fetch(webhookUrl, {
+              method: "POST",
+              headers: { "Content-Type": "text/plain;charset=utf-8" },
+              body: JSON.stringify({ action: "deletePhoto", fileId: removed.driveFileId }),
+            }).catch(() => {});
+          }
+        }
+      }
     }
     return;
   }

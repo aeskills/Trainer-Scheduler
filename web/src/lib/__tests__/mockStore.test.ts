@@ -15,36 +15,47 @@ function createStorageMock() {
   };
 }
 
-describe("mockStore stability, recursion safety, and trainer lifecycle", () => {
+describe("mockStore stability, fresh start, and visit persistence", () => {
+  let localStorageMock: ReturnType<typeof createStorageMock>;
+
   beforeEach(() => {
     vi.resetModules();
-    const localStorageMock = createStorageMock();
+    localStorageMock = createStorageMock();
     (globalThis as any).window = {
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
       localStorage: localStorageMock,
     };
     (globalThis as any).localStorage = localStorageMock;
-    (globalThis as any).fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => [],
+    (globalThis as any).fetch = vi.fn().mockImplementation(async (url: string) => {
+      if (url === "/api/store-visits") {
+        return { ok: true, json: async () => ({ visits: {}, deletedVisitIds: [] }) };
+      }
+      return { ok: true, json: async () => [] };
     });
+  });
+
+  it("starts with a completely clean database (0 pre-seeded visits)", async () => {
+    const { mockStore } = await import("../mockStore");
+    await mockStore.ready();
+    expect(mockStore.getAllVisits()).toHaveLength(0);
+    expect(mockStore.getVisitsForTrainer("trainer_anirudh")).toHaveLength(0);
+    expect(mockStore.getTrainers().length).toBeGreaterThanOrEqual(9);
   });
 
   it("never triggers recursive listener loops when listeners call getCurrentUser / getTrainers / getUsers", async () => {
     const { mockStore } = await import("../mockStore");
+    await mockStore.ready();
 
     let listenerCalls = 0;
     const unsub = mockStore.subscribe(() => {
       listenerCalls += 1;
-      // Mirrors useAuth.tsx updateFromMock()
       mockStore.getCurrentUser();
       mockStore.getUsers();
       mockStore.getTrainers();
     });
 
     const start = performance.now();
-    // 1. Read getters 1,000 times — must fire 0 listener notifications and run fast
     for (let i = 0; i < 1000; i++) {
       mockStore.getCurrentUser();
       mockStore.getTrainers();
@@ -52,7 +63,6 @@ describe("mockStore stability, recursion safety, and trainer lifecycle", () => {
     }
     expect(listenerCalls).toBe(0);
 
-    // 2. Admin login -> add trainer -> logout -> trainer login
     mockStore.setCurrentUser("admin_1");
     expect(listenerCalls).toBe(1);
     expect(mockStore.getCurrentUser()?.role).toBe("admin");
@@ -69,24 +79,99 @@ describe("mockStore stability, recursion safety, and trainer lifecycle", () => {
     });
     expect(listenerCalls).toBe(2);
 
-    // Logout
     mockStore.setCurrentUser(null);
     expect(listenerCalls).toBe(3);
     expect(mockStore.getCurrentUser()).toBeNull();
 
-    // Login as new trainer
     mockStore.setCurrentUser("u_review_trainer");
     expect(listenerCalls).toBe(4);
     expect(mockStore.getCurrentUser()?.email).toBe("reviewtrainer@gmail.com");
 
-    const elapsedMs = performance.now() - start;
-    expect(elapsedMs).toBeLessThan(500);
-
+    expect(performance.now() - start).toBeLessThan(500);
     unsub();
+  });
+
+  it("persists a submitted visit across full reloads and hydrates from /api/store-visits even if localStorage is cleared", async () => {
+    const mod1 = await import("../mockStore");
+    await mod1.mockStore.ready();
+
+    const savedVisit = {
+      id: "trainer_anirudh_2026-12-23",
+      trainerId: "trainer_anirudh",
+      trainerName: "Anirudh",
+      state: "UP",
+      date: "2026-12-23",
+      dateKey: 20261223,
+      status: "SUBMITTED" as const,
+      schools: [{ id: "s1", name: "Govt Inter College", targetStudents: 50, trainedStudents: 48 }],
+      photos: {
+        s1: [
+          {
+            id: "p1",
+            driveFileId: "d1",
+            fileName: "Govt_Inter_College_Entry.jpg",
+            category: "entry" as const,
+            link: "https://drive.google.com",
+            thumbUrl: "data:image/jpeg;base64,entry",
+            uploadedAt: Date.now(),
+            uploadedBy: "Anirudh",
+          },
+          {
+            id: "p2",
+            driveFileId: "d2",
+            fileName: "Govt_Inter_College_Exit.jpg",
+            category: "exit" as const,
+            link: "https://drive.google.com",
+            thumbUrl: "data:image/jpeg;base64,exit",
+            uploadedAt: Date.now(),
+            uploadedBy: "Anirudh",
+          },
+        ],
+      },
+      photoCount: 2,
+      adobeGalleryDone: true,
+      submittedAt: { toDate: () => new Date() },
+    };
+
+    mod1.mockStore.saveVisit(savedVisit);
+    const persistedCopy = mod1.mockStore.getVisit(savedVisit.id)!;
+
+    // 1. Simulate reload with localStorage preserved
+    vi.resetModules();
+    const mod2 = await import("../mockStore");
+    await mod2.mockStore.ready();
+    const reloaded = mod2.mockStore.getVisit("trainer_anirudh_2026-12-23");
+    expect(reloaded?.status).toBe("SUBMITTED");
+    expect(reloaded?.photos?.s1?.some((p) => p.category === "entry")).toBe(true);
+    expect(reloaded?.photos?.s1?.some((p) => p.category === "exit")).toBe(true);
+    expect(typeof reloaded?.submittedAt?.toDate).toBe("function");
+
+    // 2. Simulate brand-new browser / cleared localStorage hydrated from /api/store-visits
+    localStorageMock.clear();
+    (globalThis as any).fetch = vi.fn().mockImplementation(async (url: string) => {
+      if (url === "/api/store-visits") {
+        return {
+          ok: true,
+          json: async () => ({
+            visits: { [savedVisit.id]: JSON.parse(JSON.stringify(persistedCopy)) },
+            deletedVisitIds: [],
+          }),
+        };
+      }
+      return { ok: true, json: async () => [] };
+    });
+
+    vi.resetModules();
+    const mod3 = await import("../mockStore");
+    await mod3.mockStore.ready();
+    const fromServer = mod3.mockStore.getVisit("trainer_anirudh_2026-12-23");
+    expect(fromServer?.status).toBe("SUBMITTED");
+    expect(fromServer?.schools[0].trainedStudents).toBe(48);
   });
 
   it("batches mergeUsers into a single notification and preserves deletions", async () => {
     const { mockStore } = await import("../mockStore");
+    await mockStore.ready();
 
     let calls = 0;
     const unsub = mockStore.subscribe(() => {
@@ -102,11 +187,9 @@ describe("mockStore stability, recursion safety, and trainer lifecycle", () => {
     expect(calls).toBe(1);
     expect(mockStore.getTrainers().some((t) => t.uid === "u_batch_2")).toBe(true);
 
-    // Delete trainer and ensure they stay removed
     mockStore.deleteUser("u_batch_2");
     expect(mockStore.getTrainers().some((t) => t.uid === "u_batch_2")).toBe(false);
 
-    // Merging same list again must NOT resurrect deleted trainer
     mockStore.mergeUsers([
       { uid: "u_batch_2", name: "Batch Two", email: "batch2@gmail.com", state: "UK" },
     ]);
@@ -117,11 +200,12 @@ describe("mockStore stability, recursion safety, and trainer lifecycle", () => {
 
   it("revives timestamps with .toDate() cleanly across localStorage reloads", async () => {
     const mod1 = await import("../mockStore");
+    await mod1.mockStore.ready();
     mod1.mockStore.addActivityLog("Admin", "test.action", { ok: true });
 
-    // Simulate page reload (re-import module with existing localStorage)
     vi.resetModules();
     const mod2 = await import("../mockStore");
+    await mod2.mockStore.ready();
     const logs = mod2.mockStore.getState().activityLogs;
     expect(logs[0].action).toBe("test.action");
     expect(typeof logs[0].timestamp?.toDate).toBe("function");

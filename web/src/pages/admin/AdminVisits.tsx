@@ -4,11 +4,13 @@ import { FileText, Search, Plus, Filter, Edit, Trash2, Calendar, MapPin, Eye, Ex
 import {
   fetchAllTrainers,
   fetchVisitsWithFilter,
+  getAppSettings,
   adminUpsertVisit,
   adminDeleteVisit,
 } from "../../services/adminApi";
-import { AppUser, Visit, School, Photo } from "../../types";
+import { AppSettings, AppUser, Visit, School } from "../../types";
 import { formatISTDate, getNowInIST, displayDate } from "../../lib/dates";
+import { collectAvailableStates, normalizeStateName } from "../../lib/driveConfig";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { Badge } from "../../components/ui/Badge";
@@ -22,6 +24,7 @@ export const AdminVisits: React.FC = () => {
 
   const [visits, setVisits] = useState<Visit[]>([]);
   const [trainers, setTrainers] = useState<AppUser[]>([]);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
   // Filters
@@ -45,12 +48,14 @@ export const AdminVisits: React.FC = () => {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [allTrainers, visitList] = await Promise.all([
+      const [allTrainers, visitList, appSettings] = await Promise.all([
         fetchAllTrainers(),
         fetchVisitsWithFilter({ maxLimit: 300 }),
+        getAppSettings(),
       ]);
       setTrainers(allTrainers);
       setVisits(visitList);
+      setSettings(appSettings);
       if (allTrainers.length > 0 && !addTrainerId) {
         setAddTrainerId(allTrainers[0].uid);
       }
@@ -137,10 +142,20 @@ export const AdminVisits: React.FC = () => {
     }
   };
 
+  const availableStates = useMemo(
+    () =>
+      collectAvailableStates(settings?.states, [
+        ...trainers.map((t) => t.state),
+        ...visits.map((v) => v.state),
+      ]),
+    [settings?.states, trainers, visits]
+  );
+
   const filteredVisits = useMemo(() => {
     return visits.filter((v) => {
       const matchesStatus = statusFilter === "ALL" || v.status === statusFilter;
-      const matchesState = stateFilter === "ALL" || v.state === stateFilter;
+      const matchesState =
+        stateFilter === "ALL" || normalizeStateName(v.state) === normalizeStateName(stateFilter);
       const matchesTrainer = trainerFilter === "ALL" || v.trainerId === trainerFilter;
       return matchesStatus && matchesState && matchesTrainer;
     });
@@ -199,10 +214,12 @@ export const AdminVisits: React.FC = () => {
           onChange={(e) => setStateFilter(e.target.value)}
           className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-violet-500"
         >
-          <option value="ALL">All States</option>
-          <option value="UP">UP</option>
-          <option value="UK">UK</option>
-          <option value="Delhi">Delhi</option>
+          <option value="ALL">All States ({availableStates.length})</option>
+          {availableStates.map((st) => (
+            <option key={st} value={st}>
+              {st}
+            </option>
+          ))}
         </select>
 
         <select

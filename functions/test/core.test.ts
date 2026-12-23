@@ -47,7 +47,12 @@ describe("ist", () => {
 describe("validateForSubmit", () => {
   const base = {
     schools: [{ id: "a", name: "DPS", targetStudents: 40, trainedStudents: 35 }],
-    photos: { a: [{ id: "p", driveFileId: "x", link: "", thumbUrl: "", fileName: "DPS_1.jpg", uploadedAt: 0, uploadedBy: "u" }] },
+    photos: {
+      a: [
+        { id: "p1", driveFileId: "x1", link: "", thumbUrl: "", fileName: "DPS_Entry.jpg", category: "entry" as const, uploadedAt: 0, uploadedBy: "u" },
+        { id: "p2", driveFileId: "x2", link: "", thumbUrl: "", fileName: "DPS_Exit.jpg", category: "exit" as const, uploadedAt: 0, uploadedBy: "u" },
+      ],
+    },
     adobeGalleryDone: true,
   };
   it("passes a complete visit", () => {
@@ -65,7 +70,8 @@ describe("validateForSubmit", () => {
       "School 1: name",
       "School 1: target students",
       "School 1: students trained",
-      "School 1: at least 1 photo",
+      "School 1: entry photo",
+      "School 1: exit photo",
       "Confirm Adobe Express gallery upload",
     ]);
   });

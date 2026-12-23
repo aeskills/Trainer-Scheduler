@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
-import { ExternalLink, CheckCircle2, AlertCircle, FileSpreadsheet, Send, Check } from "lucide-react";
+import { ExternalLink, CheckCircle2, AlertCircle, FileSpreadsheet, Send, Check, Lock } from "lucide-react";
 import { Button } from "../ui/Button";
+import { VisitStatus } from "../../types";
 
 interface SubmitChecklistProps {
   adobeGalleryUrl?: string;
@@ -23,6 +24,7 @@ interface SubmitChecklistProps {
   onSubmit: () => void;
   submitting: boolean;
   isReadOnly: boolean;
+  visitStatus?: VisitStatus;
 }
 
 export const SubmitChecklist: React.FC<SubmitChecklistProps> = ({
@@ -46,6 +48,7 @@ export const SubmitChecklist: React.FC<SubmitChecklistProps> = ({
   onSubmit,
   submitting,
   isReadOnly,
+  visitStatus,
 }) => {
   const isValid = missingItems.length === 0;
 
@@ -58,6 +61,24 @@ export const SubmitChecklist: React.FC<SubmitChecklistProps> = ({
   }, [activityLinksText]);
 
   if (isReadOnly) {
+    if (visitStatus !== "SUBMITTED") {
+      return (
+        <div className="rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50/50 dark:bg-rose-950/20 p-5 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-full bg-rose-100 dark:bg-rose-900/60 flex items-center justify-center text-rose-600 dark:text-rose-300 shrink-0">
+            <Lock className="w-5 h-5" />
+          </div>
+          <div>
+            <h4 className="text-sm font-bold text-rose-900 dark:text-rose-100">
+              {visitStatus === "MISSED" ? "Visit Missed & Locked" : "Past Date Locked"}
+            </h4>
+            <p className="text-xs text-rose-700 dark:text-rose-300">
+              This date was not submitted before midnight. Contact an administrator if an override is needed.
+            </p>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">

@@ -23,16 +23,17 @@ import {
   Legend,
 } from "recharts";
 import { useAuth } from "../../hooks/useAuth";
-import { fetchVisitsWithFilter } from "../../services/adminApi";
-import { Visit } from "../../types";
-import { computeTrainerAnalytics, TrainerAnalytics } from "../../lib/analytics";
+import { fetchVisitsWithFilter, fetchWeeklyAudits } from "../../services/adminApi";
+import { Visit, WeeklyAuditBatch } from "../../types";
+import { computeTrainerAnalytics } from "../../lib/analytics";
+import { mergeVisitsWithWeeklyAudits } from "../../lib/weeklyAuditExcel";
 import { Skeleton } from "../../components/ui/Skeleton";
 import { Badge } from "../../components/ui/Badge";
-import { Button } from "../../components/ui/Button";
 
 export const MyPerformance: React.FC = () => {
   const { appUser } = useAuth();
   const [visits, setVisits] = useState<Visit[]>([]);
+  const [weeklyAudits, setWeeklyAudits] = useState<WeeklyAuditBatch[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 
   useEffect(() => {
@@ -40,8 +41,12 @@ export const MyPerformance: React.FC = () => {
       if (!appUser?.uid) return;
       setLoading(true);
       try {
-        const list = await fetchVisitsWithFilter({ trainerId: appUser.uid, maxLimit: 100 });
+        const [list, audits] = await Promise.all([
+          fetchVisitsWithFilter({ trainerId: appUser.uid, maxLimit: 100 }),
+          fetchWeeklyAudits(),
+        ]);
         setVisits(list);
+        setWeeklyAudits(audits);
       } catch (err) {
         console.error("Error loading trainer visits:", err);
       } finally {
@@ -51,10 +56,29 @@ export const MyPerformance: React.FC = () => {
     loadTrainerVisits();
   }, [appUser?.uid]);
 
+  const effectiveVisits = useMemo(() => {
+    if (!appUser?.uid) return visits;
+    return mergeVisitsWithWeeklyAudits(visits, weeklyAudits).filter(
+      (v) => v.trainerId === appUser.uid
+    );
+  }, [visits, weeklyAudits, appUser?.uid]);
+
+  const myWeeklyHistory = useMemo(() => {
+    if (!appUser?.uid) return [];
+    return [...weeklyAudits]
+      .sort((a, b) => b.weekKey.localeCompare(a.weekKey))
+      .map((b) => ({
+        weekKey: b.weekKey,
+        weekLabel: b.weekLabel,
+        audit: b.trainers[appUser.uid],
+      }))
+      .filter((x) => Boolean(x.audit));
+  }, [weeklyAudits, appUser?.uid]);
+
   const analytics = useMemo(() => {
     if (!appUser) return null;
-    return computeTrainerAnalytics(visits, appUser);
-  }, [visits, appUser]);
+    return computeTrainerAnalytics(effectiveVisits, appUser);
+  }, [effectiveVisits, appUser]);
 
   if (loading || !analytics) {
     return (
@@ -198,6 +222,54 @@ export const MyPerformance: React.FC = () => {
         </div>
       </div>
 
+      {/* Admin Verified Weekly Reality Check Scorecard */}
+      {myWeeklyHistory.length > 0 && (
+        <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/30 dark:bg-emerald-950/15 p-5 sm:p-6 shadow-sm">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                <span>Admin Verified Weekly Reality Check ({myWeeklyHistory.length} week{myWeeklyHistory.length > 1 ? "s" : ""})</span>
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Weekly verified results published by Admin • Live current-week visits update automatically every day
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-white/80 dark:bg-slate-900/80 text-slate-500 uppercase font-bold">
+                <tr>
+                  <th className="p-2.5 rounded-l-lg">Week (Mon–Sat)</th>
+                  <th className="p-2.5">Grade / Score</th>
+                  <th className="p-2.5">Target Given</th>
+                  <th className="p-2.5">Target Achieved</th>
+                  <th className="p-2.5">Real Target %</th>
+                  <th className="p-2.5 rounded-r-lg">Entry/Exit Proof</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-emerald-100 dark:divide-emerald-900/40 font-medium">
+                {myWeeklyHistory.map(({ weekKey, weekLabel, audit }) => (
+                  <tr key={weekKey}>
+                    <td className="p-2.5 font-bold text-slate-900 dark:text-white whitespace-nowrap">{weekLabel}</td>
+                    <td className="p-2.5">
+                      <span className="px-2 py-0.5 rounded bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300 font-bold mr-1.5">
+                        {audit.grade}
+                      </span>
+                      <span className="font-bold text-violet-600 dark:text-violet-400">{audit.score}/100</span>
+                    </td>
+                    <td className="p-2.5">{audit.committedTarget}</td>
+                    <td className="p-2.5 font-extrabold text-emerald-600 dark:text-emerald-400">{audit.verifiedTrained}</td>
+                    <td className="p-2.5 font-bold">{audit.targetAchievedPct}%</td>
+                    <td className="p-2.5 font-bold text-amber-600 dark:text-amber-400">{audit.proofCompliancePct ?? 0}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Daily Progress Chart */}
       <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm">
         <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-1">
@@ -264,36 +336,44 @@ export const MyPerformance: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
-              {analytics.schoolLogs.map((log, idx) => (
-                <tr key={`${log.visitId}_${idx}`} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
-                  <td className="p-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                    {log.date}
-                  </td>
-                  <td className="p-3 font-semibold text-slate-800 dark:text-slate-200">
-                    {log.schoolName}
-                  </td>
-                  <td className="p-3">
-                    <Badge status={log.status} size="sm" />
-                  </td>
-                  <td className="p-3 text-slate-600 dark:text-slate-400">
-                    {log.targetStudents}
-                  </td>
-                  <td className="p-3 font-bold text-violet-600 dark:text-violet-400">
-                    {log.status === "SUBMITTED" ? log.trainedStudents : "-"}
-                  </td>
-                  <td className="p-3 text-slate-600 dark:text-slate-400">
-                    {log.photosCount} photos
-                  </td>
-                  <td className="p-3">
-                    <Link
-                      to={`/visit/${log.date}`}
-                      className="px-2.5 py-1 rounded-lg bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/60 text-violet-600 dark:text-violet-300 font-semibold text-xs inline-block"
-                    >
-                      View
-                    </Link>
+              {analytics.schoolLogs.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-slate-400">
+                    No visits logged yet. Open Today&apos;s Visit to record your first school visit!
                   </td>
                 </tr>
-              ))}
+              ) : (
+                analytics.schoolLogs.map((log, idx) => (
+                  <tr key={`${log.visitId}_${idx}`} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
+                    <td className="p-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                      {log.date}
+                    </td>
+                    <td className="p-3 font-semibold text-slate-800 dark:text-slate-200">
+                      {log.schoolName}
+                    </td>
+                    <td className="p-3">
+                      <Badge status={log.status} size="sm" />
+                    </td>
+                    <td className="p-3 text-slate-600 dark:text-slate-400">
+                      {log.targetStudents}
+                    </td>
+                    <td className="p-3 font-bold text-violet-600 dark:text-violet-400">
+                      {log.status === "SUBMITTED" ? log.trainedStudents : "-"}
+                    </td>
+                    <td className="p-3 text-slate-600 dark:text-slate-400">
+                      {log.photosCount} photos
+                    </td>
+                    <td className="p-3">
+                      <Link
+                        to={`/visit/${log.date}`}
+                        className="px-2.5 py-1 rounded-lg bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/60 text-violet-600 dark:text-violet-300 font-semibold text-xs inline-block"
+                      >
+                        View
+                      </Link>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

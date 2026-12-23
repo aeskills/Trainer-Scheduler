@@ -22,9 +22,11 @@ export interface DriveService {
   readonly mode: "oauth" | "service_account" | "mock";
   findFolder(name: string, parentId: string): Promise<string | null>;
   createFolder(name: string, parentId: string): Promise<string>;
+  findFile(name: string, parentId: string): Promise<string | null>;
   uploadFile(opts: { name: string; parentId: string; mimeType: string; data: Buffer }): Promise<UploadedFile>;
   makePublic(fileId: string): Promise<void>;
   trash(fileId: string): Promise<void>;
+  trashEmptyDateFolderOfFile(fileId: string): Promise<boolean>;
 }
 
 const FOLDER_MIME = "application/vnd.google-apps.folder";
@@ -58,6 +60,17 @@ class GoogleDriveService implements DriveService {
     return res.data.id;
   }
 
+  async findFile(name: string, parentId: string) {
+    const res = await this.api.files.list({
+      q: `name = '${q(name)}' and '${q(parentId)}' in parents and mimeType != '${FOLDER_MIME}' and trashed = false`,
+      fields: "files(id,name)",
+      pageSize: 1,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+    });
+    return res.data.files?.[0]?.id ?? null;
+  }
+
   async uploadFile(opts: { name: string; parentId: string; mimeType: string; data: Buffer }) {
     const res = await this.api.files.create({
       requestBody: { name: opts.name, parents: [opts.parentId] },
@@ -80,6 +93,39 @@ class GoogleDriveService implements DriveService {
   async trash(fileId: string) {
     await this.api.files.update({ fileId, requestBody: { trashed: true }, supportsAllDrives: true });
   }
+
+  async trashEmptyDateFolderOfFile(fileId: string): Promise<boolean> {
+    const meta = await this.api.files.get({
+      fileId,
+      fields: "parents",
+      supportsAllDrives: true,
+    });
+    const parentId = meta.data.parents?.[0];
+    if (!parentId) return false;
+
+    const parentMeta = await this.api.files.get({
+      fileId: parentId,
+      fields: "id,name,mimeType",
+      supportsAllDrives: true,
+    });
+    const folderName = (parentMeta.data.name ?? "").trim();
+    if (parentMeta.data.mimeType !== FOLDER_MIME || !/^\d{2}\/\d{2}\/\d{4}$/.test(folderName)) {
+      return false;
+    }
+
+    const children = await this.api.files.list({
+      q: `'${q(parentId)}' in parents and trashed = false`,
+      fields: "files(id)",
+      pageSize: 1,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+    });
+    if ((children.data.files?.length ?? 0) === 0) {
+      await this.trash(parentId);
+      return true;
+    }
+    return false;
+  }
 }
 
 /** In-memory stand-in used in the emulator when no Drive credentials are configured. */
@@ -95,6 +141,9 @@ class MockDriveService implements DriveService {
     logger.info(`📁 [MOCK DRIVE] created folder "${name}" in ${parentId} → ${id}`);
     return id;
   }
+  async findFile() {
+    return null;
+  }
   async uploadFile(opts: { name: string; parentId: string; data: Buffer }) {
     const id = `mockfile_${randomUUID().slice(0, 8)}`;
     logger.info(`🖼️ [MOCK DRIVE] uploaded "${opts.name}" (${Math.round(opts.data.length / 1024)} KB) → ${id}`);
@@ -103,6 +152,9 @@ class MockDriveService implements DriveService {
   async makePublic() {}
   async trash(fileId: string) {
     logger.info(`🗑️ [MOCK DRIVE] trashed ${fileId}`);
+  }
+  async trashEmptyDateFolderOfFile() {
+    return false;
   }
 }
 

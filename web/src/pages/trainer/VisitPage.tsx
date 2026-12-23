@@ -8,6 +8,7 @@ import { getAppSettings } from "../../services/adminApi";
 import { getLocalDraft, clearLocalDraft } from "../../lib/idb";
 import { validateForSubmit } from "../../lib/visitValidation";
 import { displayDateWithDay, displaySheetDate, dateKeyFromStr, isPastIST, isTodayIST } from "../../lib/dates";
+import { DATAHOUSE_ROOT_FOLDER_URL, lookupStateMapValue } from "../../lib/driveConfig";
 import { Photo, School, Visit } from "../../types";
 import { Button } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
@@ -72,16 +73,25 @@ export const VisitPage: React.FC = () => {
         const settings = await getAppSettings();
         const sheetUrlMap: Record<string, string> = {
           Delhi: "https://docs.google.com/spreadsheets/d/1DLLKjvoUoo0DO45w3EZJGMBQfJfUztDY4W8tfNnr2uw/edit?usp=sharing",
-          UP: "https://docs.google.com/spreadsheets/d/1Em3sqjwpjDO-dLffBrdNL5GDB3GxU3UBPMW5Qs3w3a8/edit?usp=drivesdk",
-          UK: "https://docs.google.com/spreadsheets/d/1lSU9ZybieHdrja7jgcHETfouwvraljRQJm50lBI4EJU/edit?usp=drive_link",
+          "Uttar Pradesh": "https://docs.google.com/spreadsheets/d/1Em3sqjwpjDO-dLffBrdNL5GDB3GxU3UBPMW5Qs3w3a8/edit?usp=drivesdk",
+          Uttarakhand: "https://docs.google.com/spreadsheets/d/1lSU9ZybieHdrja7jgcHETfouwvraljRQJm50lBI4EJU/edit?usp=drive_link",
         };
         if (mounted && appUser?.state) {
-          setAdobeGalleryUrl(settings.stateLinks?.[appUser.state] || "");
-          setDriveFolderUrl(settings.driveLinks?.[appUser.state] || "");
+          setAdobeGalleryUrl(
+            lookupStateMapValue(settings.stateLinks, appUser.state) ||
+              Object.values(settings.stateLinks || {}).find(Boolean) ||
+              ""
+          );
+          setDriveFolderUrl(
+            appUser.driveFolderUrl ||
+              lookupStateMapValue(settings.driveLinks, appUser.state) ||
+              settings.datahouseRootUrl ||
+              DATAHOUSE_ROOT_FOLDER_URL
+          );
           setActivitySheetUrl(
-            settings.activitySheetLinks?.[appUser.state] ||
-            sheetUrlMap[appUser.state] ||
-            sheetUrlMap.Delhi
+            lookupStateMapValue(settings.activitySheetLinks, appUser.state) ||
+              lookupStateMapValue(sheetUrlMap, appUser.state) ||
+              sheetUrlMap.Delhi
           );
         }
 
@@ -162,10 +172,17 @@ export const VisitPage: React.FC = () => {
   };
 
   const handlePhotoUploaded = (schoolId: string, photo: Photo) => {
-    setPhotosMap((prev) => ({
-      ...prev,
-      [schoolId]: [...(prev[schoolId] || []), photo],
-    }));
+    setPhotosMap((prev) => {
+      const existing = prev[schoolId] || [];
+      const filtered =
+        photo.category === "entry" || photo.category === "exit"
+          ? existing.filter((p) => p.category !== photo.category)
+          : existing;
+      return {
+        ...prev,
+        [schoolId]: [...filtered, photo],
+      };
+    });
   };
 
   const handlePhotoDeleted = (schoolId: string, photoId: string) => {
@@ -424,6 +441,7 @@ export const VisitPage: React.FC = () => {
             key={school.id || idx}
             index={idx}
             school={school}
+            allSchools={schools}
             photos={photosMap[school.id] || []}
             visitId={visitId}
             trainerName={appUser?.name || "Trainer"}
@@ -461,6 +479,7 @@ export const VisitPage: React.FC = () => {
         onSubmit={handleSubmitDay}
         submitting={submitting}
         isReadOnly={isReadOnly}
+        visitStatus={visit?.status}
       />
 
 

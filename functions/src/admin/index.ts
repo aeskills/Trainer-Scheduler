@@ -3,7 +3,7 @@ import { onCall, HttpsError, CallableOptions } from "firebase-functions/v2/https
 import { z } from "zod";
 import { DRIVE_SECRETS, EMAIL_SECRETS, REGION } from "../config";
 import { syncAuthUser } from "../auth/otpStore";
-import { trainerFolder } from "../drive/folders";
+import { normalizeStateFolderName, trainerFolder } from "../drive/folders";
 import { sendLoggedEmail } from "../email";
 import { approvedEmail, rejectedEmail } from "../email/templates";
 import { EMAIL_RE, findUserByEmail, getSettings, getUser, logActivity, requireAdmin } from "../lib/common";
@@ -45,22 +45,52 @@ function parse<S extends z.ZodTypeAny>(schema: S, data: unknown): z.infer<S> {
   return r.data;
 }
 
+/** Auto-register any new custom state in settings/app.states */
+async function ensureStateRegistered(rawState: string): Promise<string> {
+  const canonical = normalizeStateFolderName(rawState);
+  const { states } = await getSettings();
+  if (!states.includes(canonical)) {
+    await col.settings().doc("app").set(
+      { states: FieldValue.arrayUnion(canonical) },
+      { merge: true },
+    );
+  }
+  return canonical;
+}
+
+/** Provision Datahouse/{State}/{Trainer Name} ONLY when trainer is Approved */
 async function ensureDriveFolder(u: AppUser) {
-  if (u.role !== "trainer" || !u.state) return;
+  if (u.role !== "trainer" || u.status !== "Approved" || !u.state) return;
   try {
-    await trainerFolder(u.state, u.name);
+    const res = await trainerFolder(u.state, u.name);
+    await col.users().doc(u.uid).set(
+      {
+        driveFolderId: res.trainerFolderId,
+        driveFolderUrl: res.trainerFolderUrl,
+        stateDriveFolderUrl: res.stateFolderUrl,
+      },
+      { merge: true },
+    );
+    await col.settings().doc("app").set(
+      {
+        states: FieldValue.arrayUnion(res.stateName),
+        driveLinks: { [res.stateName]: res.stateFolderUrl },
+      },
+      { merge: true },
+    );
   } catch (e) {
     logger.warn("Could not create trainer Drive folder", { uid: u.uid, e: String(e) });
   }
 }
 
-/** adminCreateUser – add a trainer or another admin. */
+/** adminCreateUser – add a trainer or another admin. Supports adding trainers in brand-new states. */
 export const adminCreateUser = onCall(opts, async (req) => {
   const actor = requireAdmin(req);
   const input = parse(CreateSchema, req.data);
+  let resolvedState = input.state;
   if (input.role === "trainer") {
-    const { states } = await getSettings();
-    if (!states.includes(input.state)) throw new HttpsError("invalid-argument", "Select a valid state.");
+    if (!input.state.trim()) throw new HttpsError("invalid-argument", "Select or enter a state.");
+    resolvedState = await ensureStateRegistered(input.state);
   }
   if (await findUserByEmail(input.email)) throw new HttpsError("already-exists", "A user with this email already exists.");
 
@@ -70,11 +100,14 @@ export const adminCreateUser = onCall(opts, async (req) => {
   } catch {
     uid = (await auth.createUser({ email: input.email, displayName: input.name, emailVerified: true })).uid;
   }
-  const user: AppUser = { uid, ...input };
+  const user: AppUser = { uid, ...input, state: resolvedState };
   await col.users().doc(uid).set({ ...user, fcmTokens: [], createdAt: FieldValue.serverTimestamp(), createdBy: actor });
   await syncAuthUser(user);
-  await ensureDriveFolder(user);
-  await logActivity(actor, "user.created", uid, { role: input.role, email: input.email, state: input.state });
+  // Only provision Drive State -> Trainer folders once Approved
+  if (user.status === "Approved") {
+    await ensureDriveFolder(user);
+  }
+  await logActivity(actor, "user.created", uid, { role: input.role, email: input.email, state: resolvedState });
   return { uid };
 });
 
@@ -93,8 +126,7 @@ export const adminUpdateUser = onCall(opts, async (req) => {
     if (clash && clash.uid !== input.uid) throw new HttpsError("already-exists", "Another user already uses this email.");
   }
   if (input.state) {
-    const { states } = await getSettings();
-    if (!states.includes(input.state)) throw new HttpsError("invalid-argument", "Select a valid state.");
+    input.state = await ensureStateRegistered(input.state);
   }
 
   const { uid, ...changes } = input;

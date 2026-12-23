@@ -2,14 +2,18 @@ import React, { useState, useEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { Users, CheckCircle2, Clock, XCircle, MapPin, Sparkles, TrendingUp, ArrowUpRight, BarChart3, Trophy, Calendar } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
-import { fetchAllTrainers, fetchVisitsWithFilter } from "../../services/adminApi";
+import { fetchAllTrainers, fetchVisitsWithFilter, fetchWeeklyAudits, getAppSettings } from "../../services/adminApi";
 import { formatISTDate, getNowInIST } from "../../lib/dates";
-import { AppUser, Visit } from "../../types";
+import { mergeVisitsWithWeeklyAudits } from "../../lib/weeklyAuditExcel";
+import { collectAvailableStates, normalizeStateName } from "../../lib/driveConfig";
+import { AppSettings, AppUser, Visit, WeeklyAuditBatch } from "../../types";
 import { Skeleton } from "../../components/ui/Skeleton";
 
 export const AdminDashboard: React.FC = () => {
   const [trainers, setTrainers] = useState<AppUser[]>([]);
   const [visits, setVisits] = useState<Visit[]>([]);
+  const [weeklyAudits, setWeeklyAudits] = useState<WeeklyAuditBatch[]>([]);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
   const todayStr = formatISTDate(getNowInIST());
@@ -18,12 +22,16 @@ export const AdminDashboard: React.FC = () => {
     async function load() {
       setLoading(true);
       try {
-        const [trainerList, visitList] = await Promise.all([
+        const [trainerList, visitList, auditList, appSettings] = await Promise.all([
           fetchAllTrainers(),
           fetchVisitsWithFilter({ maxLimit: 300 }),
+          fetchWeeklyAudits(),
+          getAppSettings(),
         ]);
         setTrainers(trainerList);
         setVisits(visitList);
+        setWeeklyAudits(auditList);
+        setSettings(appSettings);
       } catch (err) {
         console.error("Dashboard data load error:", err);
       } finally {
@@ -32,6 +40,11 @@ export const AdminDashboard: React.FC = () => {
     }
     load();
   }, []);
+
+  const effectiveVisits = useMemo(
+    () => mergeVisitsWithWeeklyAudits(visits, weeklyAudits),
+    [visits, weeklyAudits]
+  );
 
   // Today's visit metrics & chart datasets (memoized)
   const {
@@ -50,14 +63,17 @@ export const AdminDashboard: React.FC = () => {
     let allPlan = 0;
     let allMiss = 0;
 
-    const stateCounts: Record<string, { state: string; submitted: number; planned: number; missed: number }> = {
-      UP: { state: "UP", submitted: 0, planned: 0, missed: 0 },
-      UK: { state: "UK", submitted: 0, planned: 0, missed: 0 },
-      Delhi: { state: "Delhi", submitted: 0, planned: 0, missed: 0 },
-    };
+    const stateCounts: Record<string, { state: string; submitted: number; planned: number; missed: number }> = {};
+    const allStates = collectAvailableStates(settings?.states, [
+      ...trainers.map((t) => t.state),
+      ...effectiveVisits.map((v) => v.state),
+    ]);
+    for (const st of allStates) {
+      stateCounts[st] = { state: st, submitted: 0, planned: 0, missed: 0 };
+    }
 
-    for (const v of visits) {
-      const s = v.state || "UP";
+    for (const v of effectiveVisits) {
+      const s = normalizeStateName(v.state || "Uttar Pradesh");
       if (!stateCounts[s]) stateCounts[s] = { state: s, submitted: 0, planned: 0, missed: 0 };
 
       if (v.status === "SUBMITTED") {
@@ -88,7 +104,7 @@ export const AdminDashboard: React.FC = () => {
         { name: "Missed", value: allMiss, color: "#F43F5E" },
       ],
     };
-  }, [visits, trainers, todayStr]);
+  }, [effectiveVisits, trainers, settings, todayStr]);
 
   if (loading) {
     return (
@@ -117,7 +133,12 @@ export const AdminDashboard: React.FC = () => {
             TrainerPlan Operations
           </h1>
           <p className="text-xs text-slate-300 mt-1">
-            Tracking {activeTrainers} field trainers across UP, UK & Delhi • Date: <strong>{todayStr}</strong>
+            Tracking {activeTrainers} field trainers across {stateChartData.length} states • Date: <strong>{todayStr}</strong>
+            {weeklyAudits.length > 0 && (
+              <span className="ml-2 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 font-semibold text-[11px]">
+                {weeklyAudits.length} Verified Excel Week{weeklyAudits.length > 1 ? "s" : ""} Synced
+              </span>
+            )}
           </p>
         </div>
 

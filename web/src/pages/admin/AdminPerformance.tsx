@@ -21,6 +21,8 @@ import {
   ExternalLink,
   ShieldCheck,
   Zap,
+  FileSpreadsheet,
+  Upload,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -38,8 +40,24 @@ import {
   LineChart,
   Line,
 } from "recharts";
-import { fetchAllTrainers, fetchVisitsWithFilter } from "../../services/adminApi";
-import { AppUser, Visit } from "../../types";
+import {
+  fetchAllTrainers,
+  fetchVisitsWithFilter,
+  fetchWeeklyAudits,
+  getAppSettings,
+  saveWeeklyAuditBatch,
+  deleteWeeklyAuditBatch,
+} from "../../services/adminApi";
+import { AppSettings, AppUser, Visit, WeeklyAuditBatch } from "../../types";
+import { WeeklyAuditSection } from "../../components/admin/WeeklyAuditSection";
+import { mergeVisitsWithWeeklyAudits } from "../../lib/weeklyAuditExcel";
+import {
+  collectAvailableStates,
+  DATAHOUSE_ROOT_FOLDER_URL,
+  getStateShortCode,
+  lookupStateMapValue,
+  normalizeStateName,
+} from "../../lib/driveConfig";
 import { Skeleton } from "../../components/ui/Skeleton";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
@@ -54,7 +72,7 @@ import {
 } from "../../lib/analytics";
 import { DEFAULT_SETTINGS } from "../../lib/trainersData";
 
-type TabMode = "overall" | "statewise" | "trainer" | "leaderboard";
+type TabMode = "overall" | "weekly" | "statewise" | "trainer" | "leaderboard";
 type DateFilter = "7d" | "14d" | "30d" | "all";
 
 
@@ -62,29 +80,35 @@ export const AdminPerformance: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [trainers, setTrainers] = useState<AppUser[]>([]);
   const [visits, setVisits] = useState<Visit[]>([]);
+  const [weeklyAudits, setWeeklyAudits] = useState<WeeklyAuditBatch[]>([]);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
   // Tab & Filters
   const initialTab = (searchParams.get("tab") as TabMode) || "overall";
   const [activeTab, setActiveTab] = useState<TabMode>(initialTab);
-  const [dateFilter, setDateFilter] = useState<DateFilter>("14d");
+  const [dateFilter, setDateFilter] = useState<DateFilter>("all");
   const [selectedTrainerId, setSelectedTrainerId] = useState<string>("");
   const [selectedState, setSelectedState] = useState<string>("ALL");
   const [trainerSearchQuery, setTrainerSearchQuery] = useState<string>("");
 
-  // Load trainers and visits ONCE on mount (never re-fetch on tab/trainer param changes)
+  // Load trainers, visits, and saved weekly audits ONCE on mount
   useEffect(() => {
     let mounted = true;
     async function loadData() {
       setLoading(true);
       try {
-        const [trainerList, visitList] = await Promise.all([
+        const [trainerList, visitList, auditList, appSettings] = await Promise.all([
           fetchAllTrainers(),
           fetchVisitsWithFilter({ maxLimit: 500 }),
+          fetchWeeklyAudits(),
+          getAppSettings(),
         ]);
         if (!mounted) return;
         setTrainers(trainerList);
         setVisits(visitList);
+        setWeeklyAudits(auditList);
+        setSettings(appSettings);
 
         const urlTrainer = searchParams.get("trainerId");
         if (urlTrainer && trainerList.some((t) => t.uid === urlTrainer)) {
@@ -108,7 +132,7 @@ export const AdminPerformance: React.FC = () => {
   // Sync URL query params to tab/selected trainer instantaneously without re-fetching
   useEffect(() => {
     const urlTab = searchParams.get("tab") as TabMode | null;
-    if (urlTab && ["overall", "statewise", "trainer", "leaderboard"].includes(urlTab)) {
+    if (urlTab && ["overall", "weekly", "statewise", "trainer", "leaderboard"].includes(urlTab)) {
       setActiveTab(urlTab);
     }
     const urlTrainer = searchParams.get("trainerId");
@@ -117,19 +141,46 @@ export const AdminPerformance: React.FC = () => {
     }
   }, [searchParams, trainers]);
 
-  // Filter visits by date range
+  const handleSaveWeeklyAudit = async (batch: WeeklyAuditBatch) => {
+    await saveWeeklyAuditBatch(batch);
+    const updated = await fetchWeeklyAudits();
+    setWeeklyAudits(updated);
+  };
+
+  const handleDeleteWeeklyAudit = async (weekKey: string) => {
+    await deleteWeeklyAuditBatch(weekKey);
+    const updated = await fetchWeeklyAudits();
+    setWeeklyAudits(updated);
+  };
+
+  // Unified analytics dataset: verified Excel weeks override those exact weeks,
+  // while unaudited / live upcoming weeks continue incrementing day by day from app entries.
+  const effectiveVisits = useMemo(
+    () => mergeVisitsWithWeeklyAudits(visits, weeklyAudits),
+    [visits, weeklyAudits]
+  );
+
+  // Filter unified visits by date range
   const filteredVisits = useMemo(() => {
-    if (dateFilter === "all") return visits;
+    if (dateFilter === "all") return effectiveVisits;
     const now = Date.now();
     const daysMap = { "7d": 7, "14d": 14, "30d": 30 };
     const cutoffMs = now - daysMap[dateFilter] * 86400000;
 
-    return visits.filter((v) => {
-      // Parse v.date "yyyy-MM-dd"
+    return effectiveVisits.filter((v) => {
       const visitMs = new Date(v.date).getTime();
       return isNaN(visitMs) || visitMs >= cutoffMs;
     });
-  }, [visits, dateFilter]);
+  }, [effectiveVisits, dateFilter]);
+
+  const availableStates = useMemo(
+    () =>
+      collectAvailableStates(settings?.states, [
+        ...trainers.map((t) => t.state),
+        ...effectiveVisits.map((v) => v.state),
+      ]),
+    [settings?.states, trainers, effectiveVisits]
+  );
 
   // Computed Analytics
   const overall = useMemo(
@@ -138,8 +189,8 @@ export const AdminPerformance: React.FC = () => {
   );
 
   const stateAnalytics = useMemo(
-    () => computeStateAnalytics(filteredVisits, trainers),
-    [filteredVisits, trainers]
+    () => computeStateAnalytics(filteredVisits, trainers, availableStates),
+    [filteredVisits, trainers, availableStates]
   );
 
   const scorecards = useMemo(
@@ -271,8 +322,15 @@ export const AdminPerformance: React.FC = () => {
             Trainer Performance & Analytics
           </h1>
           <p className="text-xs text-slate-300 mt-1">
-            Tracking {trainers.length} field trainers across UP, UK & Delhi • Aggregated across{" "}
-            <strong>{filteredVisits.length} recorded visits</strong>
+            Tracking {trainers.length} field trainers across {availableStates.length} states •{" "}
+            <strong>{filteredVisits.length} visits</strong>{" "}
+            {weeklyAudits.length > 0 ? (
+              <span className="inline-flex items-center gap-1 ml-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 font-semibold text-[11px]">
+                {weeklyAudits.length} Verified Excel Week{weeklyAudits.length > 1 ? "s" : ""} + Live Tracking
+              </span>
+            ) : (
+              <span className="text-slate-400">• Live daily tracking (awaiting Sunday Excel)</span>
+            )}
           </p>
         </div>
 
@@ -301,6 +359,16 @@ export const AdminPerformance: React.FC = () => {
             ))}
           </div>
 
+          {/* Quick Jump to Weekly Excel Uploader */}
+          <Button
+            size="sm"
+            onClick={() => handleTabChange("weekly")}
+            icon={<Upload className="w-4 h-4" />}
+            className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow-md shadow-emerald-900/30"
+          >
+            Upload Weekly Excel
+          </Button>
+
           {/* Export Report Button */}
           <Button
             variant="outline"
@@ -324,11 +392,18 @@ export const AdminPerformance: React.FC = () => {
           badge={`${overall.completionRate}%`}
         />
         <TabButton
+          active={activeTab === "weekly"}
+          onClick={() => handleTabChange("weekly")}
+          icon={<FileSpreadsheet className="w-4 h-4 text-emerald-500" />}
+          label="Weekly Reality Check"
+          badge={weeklyAudits.length > 0 ? `${weeklyAudits.length} wk${weeklyAudits.length > 1 ? "s" : ""}` : "Upload Excel"}
+        />
+        <TabButton
           active={activeTab === "statewise"}
           onClick={() => handleTabChange("statewise")}
           icon={<MapPin className="w-4 h-4" />}
           label="State-wise Breakdown"
-          badge="UP • UK • Delhi"
+          badge={`${availableStates.length} States`}
         />
         <TabButton
           active={activeTab === "trainer"}
@@ -356,20 +431,35 @@ export const AdminPerformance: React.FC = () => {
         />
       )}
 
-      {/* VIEW 2: STATE-WISE BREAKDOWN */}
-      {activeTab === "statewise" && (
-        <StatewiseView
-          stateAnalytics={stateAnalytics}
-          scorecards={scorecards}
+      {/* VIEW 2: WEEKLY EXCEL REALITY CHECK */}
+      {activeTab === "weekly" && (
+        <WeeklyAuditSection
+          trainers={trainers}
+          visits={visits}
+          audits={weeklyAudits}
+          onSaveAudit={handleSaveWeeklyAudit}
+          onDeleteAudit={handleDeleteWeeklyAudit}
           onSelectTrainer={handleSelectTrainer}
         />
       )}
 
-      {/* VIEW 3: INDIVIDUAL TRAINER DRILL-DOWN */}
+      {/* VIEW 3: STATE-WISE BREAKDOWN */}
+      {activeTab === "statewise" && (
+        <StatewiseView
+          stateAnalytics={stateAnalytics}
+          scorecards={scorecards}
+          settings={settings}
+          onSelectTrainer={handleSelectTrainer}
+        />
+      )}
+
+      {/* VIEW 4: INDIVIDUAL TRAINER DRILL-DOWN */}
       {activeTab === "trainer" && selectedTrainerAnalytics && (
         <TrainerDrilldownView
           trainers={trainers}
           selectedTrainer={selectedTrainerAnalytics}
+          weeklyAudits={weeklyAudits}
+          settings={settings}
           onSelectTrainer={(uid) => handleSelectTrainer(uid)}
         />
       )}
@@ -378,6 +468,7 @@ export const AdminPerformance: React.FC = () => {
       {activeTab === "leaderboard" && (
         <LeaderboardView
           scorecards={filteredScorecards}
+          availableStates={availableStates}
           selectedState={selectedState}
           onSelectState={setSelectedState}
           searchQuery={trainerSearchQuery}
@@ -699,9 +790,10 @@ const OverallView: React.FC<{
               Regional Performance Summary
             </h4>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              UP: {overall.stateComparison.find((s) => s.state === "UP")?.completionRate || 0}% •{" "}
-              Delhi: {overall.stateComparison.find((s) => s.state === "Delhi")?.completionRate || 0}% •{" "}
-              UK: {overall.stateComparison.find((s) => s.state === "UK")?.completionRate || 0}% completion
+              {overall.stateComparison
+                .map((s) => `${s.state}: ${s.completionRate}%`)
+                .join(" • ")}{" "}
+              completion
             </p>
           </div>
         </div>
@@ -802,9 +894,12 @@ const OverallView: React.FC<{
 const StatewiseView: React.FC<{
   stateAnalytics: StateAnalytics[];
   scorecards: TrainerAnalytics[];
+  settings: AppSettings | null;
   onSelectTrainer: (uid: string) => void;
-}> = ({ stateAnalytics, scorecards, onSelectTrainer }) => {
-  const [activeStateTab, setActiveStateTab] = useState<string>("UP");
+}> = ({ stateAnalytics, scorecards, settings, onSelectTrainer }) => {
+  const [activeStateTab, setActiveStateTab] = useState<string>(
+    () => stateAnalytics[0]?.state || "Uttar Pradesh"
+  );
 
   const stateComparisonChartData = stateAnalytics.map((st) => ({
     state: st.state,
@@ -814,14 +909,23 @@ const StatewiseView: React.FC<{
   }));
 
   const currentState = stateAnalytics.find((s) => s.state === activeStateTab) || stateAnalytics[0];
-  const trainersInState = scorecards.filter((sc) => sc.state === activeStateTab);
+  const trainersInState = scorecards.filter(
+    (sc) => normalizeStateName(sc.state) === normalizeStateName(currentState?.state)
+  );
 
   return (
     <div className="flex flex-col gap-6">
       {/* State Cards Overview Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
         {stateAnalytics.map((st) => {
-          const isSelected = activeStateTab === st.state;
+          const isSelected = currentState?.state === st.state;
+          const driveLink =
+            lookupStateMapValue(settings?.driveLinks, st.state) ||
+            settings?.datahouseRootUrl ||
+            DATAHOUSE_ROOT_FOLDER_URL;
+          const galleryLink =
+            lookupStateMapValue(settings?.stateLinks, st.state) ||
+            lookupStateMapValue(DEFAULT_SETTINGS.stateLinks, st.state);
           return (
             <div
               key={st.state}
@@ -834,12 +938,12 @@ const StatewiseView: React.FC<{
             >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <span className="w-8 h-8 rounded-xl bg-violet-600 text-white flex items-center justify-center font-extrabold text-xs">
-                    {st.state}
+                  <span className="w-8 h-8 rounded-xl bg-violet-600 text-white flex items-center justify-center font-extrabold text-xs shrink-0">
+                    {getStateShortCode(st.state)}
                   </span>
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                      {st.state === "UP" ? "Uttar Pradesh" : st.state === "UK" ? "Uttarakhand" : "Delhi NCR"}
+                      {st.state}
                     </h3>
                     <span className="text-[11px] text-slate-500">
                       {st.activeTrainers} Active Trainers
@@ -877,22 +981,19 @@ const StatewiseView: React.FC<{
               </div>
 
               <div className="flex items-center justify-between gap-2 mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-[11px] font-bold">
-                {DEFAULT_SETTINGS.driveLinks?.[st.state] && (
+                <a
+                  href={driveLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="text-emerald-600 hover:text-emerald-700 flex items-center gap-1"
+                >
+                  <span>📁 Drive</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                {galleryLink && (
                   <a
-                    href={DEFAULT_SETTINGS.driveLinks[st.state]}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="text-emerald-600 hover:text-emerald-700 flex items-center gap-1"
-                  >
-                    <span>📁 Drive</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
-                {DEFAULT_SETTINGS.stateLinks[st.state] && (
-
-                  <a
-                    href={DEFAULT_SETTINGS.stateLinks[st.state]}
+                    href={galleryLink}
                     target="_blank"
                     rel="noreferrer"
                     onClick={(e) => e.stopPropagation()}
@@ -1063,8 +1164,21 @@ const StatewiseView: React.FC<{
 const TrainerDrilldownView: React.FC<{
   trainers: AppUser[];
   selectedTrainer: TrainerAnalytics;
+  weeklyAudits: WeeklyAuditBatch[];
+  settings: AppSettings | null;
   onSelectTrainer: (uid: string) => void;
-}> = ({ trainers, selectedTrainer, onSelectTrainer }) => {
+}> = ({ trainers, selectedTrainer, weeklyAudits, settings, onSelectTrainer }) => {
+  const trainerWeeklyHistory = useMemo(() => {
+    return [...weeklyAudits]
+      .sort((a, b) => b.weekKey.localeCompare(a.weekKey))
+      .map((b) => ({
+        weekKey: b.weekKey,
+        weekLabel: b.weekLabel,
+        audit: b.trainers[selectedTrainer.trainerId],
+      }))
+      .filter((item) => Boolean(item.audit));
+  }, [weeklyAudits, selectedTrainer.trainerId]);
+
   return (
     <div className="flex flex-col gap-6">
       {/* Trainer Quick Selector Bar */}
@@ -1120,21 +1234,28 @@ const TrainerDrilldownView: React.FC<{
             </p>
 
             <div className="flex items-center gap-2 mt-3 flex-wrap">
-              {DEFAULT_SETTINGS.driveLinks?.[selectedTrainer.state] && (
-                <a
-                  href={DEFAULT_SETTINGS.driveLinks[selectedTrainer.state]}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100 transition-colors"
-                >
-                  <span>📁 Drive Folder</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              )}
+              <a
+                href={
+                  trainers.find((t) => t.uid === selectedTrainer.trainerId)?.driveFolderUrl ||
+                  lookupStateMapValue(settings?.driveLinks, selectedTrainer.state) ||
+                  settings?.datahouseRootUrl ||
+                  DATAHOUSE_ROOT_FOLDER_URL
+                }
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100 transition-colors"
+              >
+                <span>📁 Drive Folder</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
 
-              {DEFAULT_SETTINGS.stateLinks[selectedTrainer.state] && (
+              {(lookupStateMapValue(settings?.stateLinks, selectedTrainer.state) ||
+                lookupStateMapValue(DEFAULT_SETTINGS.stateLinks, selectedTrainer.state)) && (
                 <a
-                  href={DEFAULT_SETTINGS.stateLinks[selectedTrainer.state]}
+                  href={
+                    lookupStateMapValue(settings?.stateLinks, selectedTrainer.state) ||
+                    lookupStateMapValue(DEFAULT_SETTINGS.stateLinks, selectedTrainer.state)
+                  }
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-50 dark:bg-violet-950/60 border border-violet-200 dark:border-violet-800 text-violet-700 dark:text-violet-300 text-xs font-semibold hover:bg-violet-100 transition-colors"
@@ -1257,6 +1378,58 @@ const TrainerDrilldownView: React.FC<{
           </p>
         </div>
       </div>
+
+      {/* Audited Weekly Reality-Check History for this Trainer (if uploaded) */}
+      {trainerWeeklyHistory.length > 0 && (
+        <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/30 dark:bg-emerald-950/15 p-5 sm:p-6 shadow-sm">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                <span>Audited Weekly Reality-Check History ({trainerWeeklyHistory.length} week{trainerWeeklyHistory.length > 1 ? "s" : ""})</span>
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Verified real performance from Admin Sunday Excel uploads
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-white/80 dark:bg-slate-900/80 text-slate-500 uppercase font-bold">
+                <tr>
+                  <th className="p-2.5 rounded-l-lg">Week (Mon–Sat)</th>
+                  <th className="p-2.5">Grade / Score</th>
+                  <th className="p-2.5">Target Given</th>
+                  <th className="p-2.5">Claimed</th>
+                  <th className="p-2.5">Achieved (Real)</th>
+                  <th className="p-2.5">Real Target %</th>
+                  <th className="p-2.5">Entry/Exit Proof</th>
+                  <th className="p-2.5 rounded-r-lg">Accuracy %</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-emerald-100 dark:divide-emerald-900/40 font-medium">
+                {trainerWeeklyHistory.map(({ weekKey, weekLabel, audit }) => (
+                  <tr key={weekKey}>
+                    <td className="p-2.5 font-bold text-slate-900 dark:text-white whitespace-nowrap">{weekLabel}</td>
+                    <td className="p-2.5">
+                      <span className="px-2 py-0.5 rounded bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300 font-bold mr-1.5">
+                        {audit.grade}
+                      </span>
+                      <span className="font-bold text-violet-600 dark:text-violet-400">{audit.score}/100</span>
+                    </td>
+                    <td className="p-2.5">{audit.committedTarget}</td>
+                    <td className="p-2.5 text-indigo-600 dark:text-indigo-400">{audit.claimedTrained}</td>
+                    <td className="p-2.5 font-extrabold text-emerald-600 dark:text-emerald-400">{audit.verifiedTrained}</td>
+                    <td className="p-2.5 font-bold">{audit.targetAchievedPct}%</td>
+                    <td className="p-2.5 font-bold text-amber-600 dark:text-amber-400">{audit.proofCompliancePct ?? 0}%</td>
+                    <td className="p-2.5 font-bold">{audit.reportingAccuracyPct}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Trainer Daily Timeline Chart */}
       <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm">
@@ -1381,6 +1554,7 @@ const TrainerDrilldownView: React.FC<{
  */
 const LeaderboardView: React.FC<{
   scorecards: TrainerAnalytics[];
+  availableStates: string[];
   selectedState: string;
   onSelectState: (st: string) => void;
   searchQuery: string;
@@ -1388,6 +1562,7 @@ const LeaderboardView: React.FC<{
   onSelectTrainer: (uid: string) => void;
 }> = ({
   scorecards,
+  availableStates,
   selectedState,
   onSelectState,
   searchQuery,
@@ -1412,7 +1587,7 @@ const LeaderboardView: React.FC<{
 
         {/* State Filter Buttons */}
         <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto">
-          {["ALL", "UP", "UK", "Delhi"].map((st) => (
+          {["ALL", ...availableStates].map((st) => (
             <button
               key={st}
               onClick={() => onSelectState(st)}

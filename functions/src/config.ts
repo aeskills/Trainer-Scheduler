@@ -24,8 +24,11 @@ export const SMTP_FROM_NAME = defineString("SMTP_FROM_NAME", {
 export const SMTP_APP_PASSWORD = defineSecret("SMTP_APP_PASSWORD");
 
 // ── Google Drive ────────────────────────────────────────────────────────────
-/** ID of the "AE Trainer" root folder (the part after /folders/ in the Drive link). */
-export const DRIVE_ROOT_FOLDER_ID = defineString("DRIVE_ROOT_FOLDER_ID", { default: "" });
+/** ID of the "Trainer Scheduler Portal Datahouse" root folder. */
+export const DATAHOUSE_ROOT_FOLDER_ID = "1Yup-XHNEFQ8k_1PMLJmj_qmckn27pI0a";
+export const DRIVE_ROOT_FOLDER_ID = defineString("DRIVE_ROOT_FOLDER_ID", {
+  default: DATAHOUSE_ROOT_FOLDER_ID,
+});
 /** "oauth" (personal Gmail, default) or "service_account" (Workspace Shared Drive). */
 export const DRIVE_AUTH_MODE = defineString("DRIVE_AUTH_MODE", { default: "oauth" });
 /** Make uploaded photos viewable by anyone with the link (needed for in-app thumbnails). */
@@ -48,7 +51,7 @@ export const OTP = {
   RESEND_COOLDOWN_MS: 30 * 1000,
 } as const;
 
-export const STATES_DEFAULT = ["UP", "UK", "Delhi"] as const;
+export const STATES_DEFAULT = ["Uttar Pradesh", "Delhi", "Uttarakhand", "Goa"] as const;
 
 /** Safely read a secret (returns "" if unset, e.g. in the emulator). */
 export function secretValue(s: { value(): string }): string {

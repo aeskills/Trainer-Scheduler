@@ -1,6 +1,7 @@
 export type Role = "trainer" | "admin";
 export type UserStatus = "Pending" | "Approved" | "Rejected" | "Deactivated";
 export type VisitStatus = "PLANNED" | "SUBMITTED" | "MISSED";
+export type PhotoCategory = "entry" | "exit" | "extra";
 
 export interface AssignedSchool {
   id: string;
@@ -26,6 +27,9 @@ export interface AppUser {
   theme?: "light" | "dark" | "system";
   pushPrompted?: boolean;
   assignedSchools?: AssignedSchool[];
+  driveFolderId?: string;
+  driveFolderUrl?: string;
+  stateDriveFolderUrl?: string;
   createdAt?: { seconds: number; nanoseconds: number } | any;
   lastLoginAt?: { seconds: number; nanoseconds: number } | any;
 }
@@ -44,6 +48,7 @@ export interface Photo {
   link: string;
   thumbUrl: string;
   fileName: string;
+  category?: PhotoCategory;
   uploadedAt: number;
   uploadedBy: string;
 }
@@ -70,13 +75,17 @@ export interface Visit {
   submittedAt?: any;
   submittedBy?: string;
   updatedAt?: any;
+  updatedAtMs?: number;
   createdAt?: any;
 }
 
 export interface AppSettings {
-  stateLinks: Record<string, string>; // { "UP": "url", "UK": "url", "Delhi": "url" }
-  driveLinks?: Record<string, string>; // { "UP": "url", "UK": "url", "Delhi": "url" }
-  activitySheetLinks?: Record<string, string>; // { "Delhi": "url", "UP": "url", "UK": "url" }
+  stateLinks: Record<string, string>;
+  driveLinks?: Record<string, string>;
+  activitySheetLinks?: Record<string, string>;
+  datahouseRootFolderId?: string;
+  datahouseRootUrl?: string;
+  driveWebhookUrl?: string;
   states: string[];
   reminderTimes: {
     first: string; // "18:00"
@@ -127,4 +136,59 @@ export interface DayStatusInfo {
   bgClass: string;
   textClass: string;
   borderClass: string;
+}
+
+export interface WeeklyAuditRow {
+  date: string; // yyyy-MM-dd
+  day?: string; // Mon..Sat
+  visitStatus?: string;
+  schoolName: string;
+  district?: string;
+  committedTarget: number;
+  claimedTrained: number;
+  verifiedTrained: number;
+  entryPhoto?: string;
+  exitPhoto?: string;
+  extraPhotos?: number;
+  adobeGalleryDone?: boolean;
+  studentLinksCount?: number;
+  submissionTime?: string;
+  verificationFlag?: string;
+  remark?: string;
+}
+
+export interface TrainerWeeklyAudit {
+  trainerId: string;
+  trainerName: string;
+  state: string;
+  email: string;
+  daysActive: number;
+  schoolsCount: number;
+  committedTarget: number;
+  claimedTrained: number;
+  verifiedTrained: number;
+  targetGap: number; // verifiedTrained - committedTarget
+  targetAchievedPct: number; // verifiedTrained / committedTarget * 100
+  claimVariance: number; // verifiedTrained - claimedTrained
+  reportingAccuracyPct: number; // 0..100 accuracy of claimed vs verified
+  entryPhotoYesCount?: number;
+  exitPhotoYesCount?: number;
+  proofCompliancePct?: number; // % of rows with both Entry=Yes & Exit=Yes
+  studentLinksCount: number;
+  flaggedRows: number;
+  score: number; // 0..100 composite reality score
+  grade: "A+" | "A" | "B" | "C";
+  rows: WeeklyAuditRow[];
+}
+
+export interface WeeklyAuditBatch {
+  weekKey: string; // Monday yyyy-MM-dd, e.g. "2026-12-28"
+  weekEndDate: string; // Saturday yyyy-MM-dd, e.g. "2027-01-02"
+  weekLabel: string; // e.g. "28 Dec 2026 – 02 Jan 2027"
+  detectedFrom?: "filename" | "dates" | "selected";
+  uploadedAt: number;
+  uploadedBy: string;
+  fileName: string;
+  trainers: Record<string, TrainerWeeklyAudit>;
+  unmatchedTabs?: string[];
 }

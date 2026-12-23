@@ -1,4 +1,5 @@
 import { AppUser, Visit } from "../types";
+import { collectAvailableStates, normalizeStateName } from "./driveConfig";
 
 export interface OverallAnalytics {
   totalVisits: number;
@@ -119,13 +120,17 @@ export function computeTrainerAnalytics(visits: Visit[], trainer: AppUser): Trai
   trainerVisits.forEach((v) => {
     totalPhotos += v.photoCount || 0;
     if (v.adobeGalleryDone) adobeDoneCount += 1;
+    const isEvaluated = v.status === "SUBMITTED" || v.status === "MISSED";
 
     (v.schools || []).forEach((s) => {
       totalSchoolsVisited += 1;
       const target = s.targetStudents || 0;
       const trained = s.trainedStudents || 0;
-      targetStudents += target;
-      trainedStudents += trained;
+      // Only count submitted/missed visits in achievement rate so in-progress morning plans don't penalize score
+      if (isEvaluated) {
+        targetStudents += target;
+        trainedStudents += trained;
+      }
 
       const photosCount = (v.photos && v.photos[s.id]?.length) || 0;
       schoolLogs.push({
@@ -155,11 +160,13 @@ export function computeTrainerAnalytics(visits: Visit[], trainer: AppUser): Trai
     ? Math.round((adobeDoneCount / totalVisits) * 100)
     : 0;
 
-  // Composite performance score (out of 100):
-  // 50% Completion Rate + 35% Student Target Achievement + 15% Photo Compliance (scaled to 100)
-  const photoScore = Math.min(100, (avgPhotosPerVisit / 3) * 100);
-  const score = Math.round(
-    completionRate * 0.5 + achievementRate * 0.35 + photoScore * 0.15
+  // Composite performance score (out of 100, capped cleanly at 100):
+  // 50% Student Target Achievement + 35% Visit Completion Rate + 15% Photo Compliance (2+ Entry/Exit photos = 100%)
+  const cappedAchievement = Math.min(100, achievementRate);
+  const photoScore = Math.min(100, (avgPhotosPerVisit / 2) * 100);
+  const score = Math.min(
+    100,
+    Math.round(cappedAchievement * 0.5 + completionRate * 0.35 + photoScore * 0.15)
   );
 
   let grade: "A+" | "A" | "B" | "C" = "C";
@@ -190,7 +197,7 @@ export function computeTrainerAnalytics(visits: Visit[], trainer: AppUser): Trai
   return {
     trainerId: trainer.uid,
     trainerName: trainer.name || "Unknown Trainer",
-    state: trainer.state || "UP",
+    state: normalizeStateName(trainer.state || "Uttar Pradesh"),
     email: trainer.email,
     phone: trainer.phone,
     status: trainer.status,
@@ -216,17 +223,15 @@ export function computeTrainerAnalytics(visits: Visit[], trainer: AppUser): Trai
 /**
  * Computes state-wise comparative performance analytics.
  */
-export function computeStateAnalytics(visits: Visit[], trainers: AppUser[]): StateAnalytics[] {
-  const states = ["UP", "UK", "Delhi"];
-  // Include any extra states present in visits or trainers
-  const extraStates = new Set<string>();
-  trainers.forEach((t) => t.state && extraStates.add(t.state));
-  visits.forEach((v) => v.state && extraStates.add(v.state));
-  const allStates = Array.from(new Set([...states, ...extraStates]));
+export function computeStateAnalytics(visits: Visit[], trainers: AppUser[], configuredStates?: string[]): StateAnalytics[] {
+  const allStates = collectAvailableStates(configuredStates, [
+    ...trainers.map((t) => t.state),
+    ...visits.map((v) => v.state),
+  ]);
 
   return allStates.map((st) => {
-    const stateTrainers = trainers.filter((t) => t.state === st);
-    const stateVisits = visits.filter((v) => v.state === st);
+    const stateTrainers = trainers.filter((t) => normalizeStateName(t.state) === st);
+    const stateVisits = visits.filter((v) => normalizeStateName(v.state) === st);
 
     const totalVisits = stateVisits.length;
     const submittedVisits = stateVisits.filter((v) => v.status === "SUBMITTED").length;
