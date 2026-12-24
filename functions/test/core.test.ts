@@ -45,6 +45,13 @@ describe("ist", () => {
 });
 
 describe("validateForSubmit", () => {
+  const fiveLinks = [
+    "https://new.express.adobe.com/published/v2/urn:aaid:sc:AP:1111",
+    "https://new.express.adobe.com/published/v2/urn:aaid:sc:AP:2222",
+    "https://new.express.adobe.com/published/v2/urn:aaid:sc:AP:3333",
+    "https://new.express.adobe.com/published/v2/urn:aaid:sc:AP:4444",
+    "https://new.express.adobe.com/published/v2/urn:aaid:sc:AP:5555",
+  ];
   const base = {
     schools: [{ id: "a", name: "DPS", targetStudents: 40, trainedStudents: 35 }],
     photos: {
@@ -54,6 +61,7 @@ describe("validateForSubmit", () => {
       ],
     },
     adobeGalleryDone: true,
+    exportLinkEntries: [{ id: "entry_1", schoolName: "DPS", links: fiveLinks }],
   };
   it("passes a complete visit", () => {
     expect(validateForSubmit(base).ok).toBe(true);
@@ -64,6 +72,7 @@ describe("validateForSubmit", () => {
       schools: [{ id: "a", name: "", targetStudents: null, trainedStudents: null }],
       photos: {},
       adobeGalleryDone: false,
+      exportLinkEntries: [],
     });
     expect(r.ok).toBe(false);
     expect(r.missing).toEqual([
@@ -73,7 +82,26 @@ describe("validateForSubmit", () => {
       "School 1: entry photo",
       "School 1: exit photo",
       "Confirm Adobe Express gallery upload",
+      "Export links: at least 5 links required",
     ]);
+  });
+  it("bifurcates paragraph export links and validates '+' school entries", () => {
+    const r = validateForSubmit({
+      ...base,
+      exportLinkEntries: [
+        {
+          id: "entry_1",
+          schoolName: "DPS",
+          rawText: `1. ${fiveLinks[0]}, 2. ${fiveLinks[1]} 3.${fiveLinks[2]}https://new.express.adobe.com/published/v2/urn:aaid:sc:AP:4444 (${fiveLinks[4]}).`,
+        },
+        {
+          id: "entry_2",
+          schoolName: "KV Pitampura",
+          links: fiveLinks,
+        },
+      ],
+    });
+    expect(r.ok).toBe(true);
   });
   it("warns but allows trained > target", () => {
     const r = validateForSubmit({ ...base, schools: [{ ...base.schools[0], trainedStudents: 50 }] });

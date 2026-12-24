@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { School } from "../types";
+import { ExportLinkEntry, School } from "../types";
 import { saveLocalDraft } from "../lib/idb";
 
 /**
@@ -11,7 +11,8 @@ export function useAutosaveDraft(
   dateStr: string,
   schools: School[],
   adobeGalleryDone: boolean,
-  enabled: boolean = true
+  enabled: boolean = true,
+  exportLinkEntries?: ExportLinkEntry[]
 ) {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -21,11 +22,11 @@ export function useAutosaveDraft(
     if (timerRef.current) clearTimeout(timerRef.current);
 
     timerRef.current = setTimeout(() => {
-      saveLocalDraft(userId, dateStr, schools, adobeGalleryDone);
+      saveLocalDraft(userId, dateStr, schools, adobeGalleryDone, exportLinkEntries);
     }, 1000); // 1s debounce
 
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
     };
-  }, [userId, dateStr, schools, adobeGalleryDone, enabled]);
+  }, [userId, dateStr, schools, adobeGalleryDone, exportLinkEntries, enabled]);
 }

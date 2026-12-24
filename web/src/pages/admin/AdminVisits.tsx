@@ -10,6 +10,7 @@ import {
 } from "../../services/adminApi";
 import { AppSettings, AppUser, Visit, School } from "../../types";
 import { formatISTDate, getNowInIST, displayDate } from "../../lib/dates";
+import { getEntryExportLinks, getVisitExportLinkEntries } from "../../lib/exportLinks";
 import { collectAvailableStates, normalizeStateName } from "../../lib/driveConfig";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
@@ -254,6 +255,7 @@ export const AdminVisits: React.FC = () => {
                   <th className="py-3.5 px-4">State</th>
                   <th className="py-3.5 px-4">Schools</th>
                   <th className="py-3.5 px-4">Photos</th>
+                  <th className="py-3.5 px-4">Export Links</th>
                   <th className="py-3.5 px-4">Status</th>
                   <th className="py-3.5 px-4 text-right">Actions</th>
                 </tr>
@@ -261,7 +263,7 @@ export const AdminVisits: React.FC = () => {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {filteredVisits.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-400">
+                    <td colSpan={8} className="py-8 text-center text-slate-400">
                       No visits found matching your criteria.
                     </td>
                   </tr>
@@ -292,6 +294,9 @@ export const AdminVisits: React.FC = () => {
                       </td>
                       <td className="py-3.5 px-4 font-semibold text-slate-700 dark:text-slate-300">
                         {v.photoCount || 0}
+                      </td>
+                      <td className="py-3.5 px-4 font-semibold text-indigo-600 dark:text-indigo-400">
+                        {getVisitExportLinkEntries(v).reduce((sum, e) => sum + getEntryExportLinks(e).length, 0)}
                       </td>
                       <td className="py-3.5 px-4">
                         <Badge status={v.status} size="sm" />

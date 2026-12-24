@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { Download, FileSpreadsheet, FileText, Calendar, Filter, Users, MapPin } from "lucide-react";
-import { fetchAllTrainers, fetchVisitsWithFilter, getAppSettings, exportVisitsToSpreadsheet } from "../../services/adminApi";
+import { fetchAllTrainers, fetchVisitsWithFilter, getAppSettings, exportVisitsToSpreadsheet, exportTrainerLinksWorkbook } from "../../services/adminApi";
 import { AppSettings, AppUser, Visit } from "../../types";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
@@ -70,6 +70,15 @@ export const AdminExport: React.FC = () => {
     setExporting(true);
     try {
       await exportVisitsToSpreadsheet(previewVisits, type);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportTrainerLinks = async () => {
+    setExporting(true);
+    try {
+      await exportTrainerLinksWorkbook(trainers, previewVisits);
     } finally {
       setExporting(false);
     }
@@ -151,7 +160,18 @@ export const AdminExport: React.FC = () => {
             Matching records found: <strong className="text-violet-600">{previewVisits.length}</strong>
           </p>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto">
+          <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+            <Button
+              variant="outline"
+              size="md"
+              disabled={exporting}
+              onClick={handleExportTrainerLinks}
+              icon={<FileSpreadsheet className="w-4 h-4 text-indigo-600" />}
+              className="flex-1 sm:flex-initial"
+            >
+              Trainer Export Links (.xlsx)
+            </Button>
+
             <Button
               variant="outline"
               size="md"

@@ -6,6 +6,9 @@ import {
   DATAHOUSE_ROOT_FOLDER_URL,
   DEFAULT_DRIVE_WEBHOOK_URL,
   DEFAULT_STATES,
+  EXPORT_LINKS_SHEET_ID,
+  EXPORT_LINKS_SHEET_NAME,
+  EXPORT_LINKS_SHEET_URL,
   normalizeStateName,
 } from "./driveConfig";
 
@@ -58,6 +61,9 @@ export const INITIAL_TRAINERS: AppUser[] = [
 export const DEFAULT_SETTINGS: AppSettings = {
   datahouseRootFolderId: DATAHOUSE_ROOT_FOLDER_ID,
   datahouseRootUrl: DATAHOUSE_ROOT_FOLDER_URL,
+  exportLinksSheetId: EXPORT_LINKS_SHEET_ID,
+  exportLinksSheetUrl: EXPORT_LINKS_SHEET_URL,
+  exportLinksSheetName: EXPORT_LINKS_SHEET_NAME,
   driveWebhookUrl: DEFAULT_DRIVE_WEBHOOK_URL,
   stateLinks: {
     "Uttar Pradesh": DEFAULT_ADOBE_GALLERY,

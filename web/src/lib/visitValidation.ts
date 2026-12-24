@@ -1,4 +1,9 @@
 import { Visit } from "../types";
+import {
+  getEntryExportLinks,
+  getVisitExportLinkEntries,
+  MIN_EXPORT_LINKS_PER_SCHOOL,
+} from "./exportLinks";
 
 export interface ValidationResult {
   ok: boolean;
@@ -10,7 +15,9 @@ export interface ValidationResult {
  * Validates whether a visit has met all criteria for final submission.
  * Mirrors the server-side validator in functions/src/visits/validation.ts.
  */
-export function validateForSubmit(visit: Pick<Visit, "schools" | "photos" | "adobeGalleryDone">): ValidationResult {
+export function validateForSubmit(
+  visit: Pick<Visit, "schools" | "photos" | "adobeGalleryDone" | "exportLinkEntries" | "adobeSubmissionLinks">
+): ValidationResult {
   const missing: string[] = [];
   const warnings: string[] = [];
 
@@ -67,6 +74,31 @@ export function validateForSubmit(visit: Pick<Visit, "schools" | "photos" | "ado
 
   if (!visit.adobeGalleryDone) {
     missing.push("Confirmation of top pictures uploaded to Adobe Express gallery");
+  }
+
+  // Validate Export Links entries (placed below the Adobe Express Gallery checkbox)
+  const linkEntries = getVisitExportLinkEntries(visit);
+  if (linkEntries.length === 0) {
+    missing.push(
+      `Export Links: Add school name & minimum ${MIN_EXPORT_LINKS_PER_SCHOOL} Adobe Express export links`
+    );
+  } else {
+    linkEntries.forEach((entry, idx) => {
+      const entryLabel = entry.schoolName?.trim()
+        ? `Export Links ("${entry.schoolName.trim()}")`
+        : `Export Links Entry ${idx + 1}`;
+
+      if (!entry.schoolName?.trim()) {
+        missing.push(`Export Links Entry ${idx + 1}: School name required`);
+      }
+
+      const links = getEntryExportLinks(entry);
+      if (links.length < MIN_EXPORT_LINKS_PER_SCHOOL) {
+        missing.push(
+          `${entryLabel}: Minimum ${MIN_EXPORT_LINKS_PER_SCHOOL} Adobe Express export links required (${links.length}/${MIN_EXPORT_LINKS_PER_SCHOOL} added)`
+        );
+      }
+    });
   }
 
   return {

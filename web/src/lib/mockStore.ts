@@ -1,10 +1,13 @@
 import { AppUser, Visit, AppSettings, AppNotification, ActivityLog, EmailLog, WeeklyAuditBatch } from "../types";
 import { DEFAULT_ADMIN_USER, INITIAL_TRAINERS, DEFAULT_SETTINGS } from "./trainersData";
 import {
+  buildSpreadsheetUrl,
   collectAvailableStates,
   DATAHOUSE_ROOT_FOLDER_ID,
   DATAHOUSE_ROOT_FOLDER_URL,
   DEFAULT_DRIVE_WEBHOOK_URL,
+  EXPORT_LINKS_SHEET_NAME,
+  extractSpreadsheetId,
   normalizeStateName,
 } from "./driveConfig";
 
@@ -151,11 +154,24 @@ function normalizeSettings(raw?: Partial<AppSettings>): AppSettings {
     if (v) activitySheetLinks[normalizeStateName(k)] = v;
   }
 
+  const exportLinksSheetId =
+    extractSpreadsheetId(raw?.exportLinksSheetId || raw?.exportLinksSheetUrl) ||
+    extractSpreadsheetId(DEFAULT_SETTINGS.exportLinksSheetId || DEFAULT_SETTINGS.exportLinksSheetUrl) ||
+    "";
+  const exportLinksSheetUrl =
+    (raw?.exportLinksSheetUrl && raw.exportLinksSheetUrl.trim()) ||
+    buildSpreadsheetUrl(exportLinksSheetId) ||
+    DEFAULT_SETTINGS.exportLinksSheetUrl ||
+    "";
+
   return {
     ...DEFAULT_SETTINGS,
     ...(raw || {}),
     datahouseRootFolderId: raw?.datahouseRootFolderId || DATAHOUSE_ROOT_FOLDER_ID,
     datahouseRootUrl: raw?.datahouseRootUrl || DATAHOUSE_ROOT_FOLDER_URL,
+    exportLinksSheetId,
+    exportLinksSheetUrl,
+    exportLinksSheetName: raw?.exportLinksSheetName || EXPORT_LINKS_SHEET_NAME,
     driveWebhookUrl:
       (raw?.driveWebhookUrl && raw.driveWebhookUrl.trim()) ||
       DEFAULT_SETTINGS.driveWebhookUrl ||

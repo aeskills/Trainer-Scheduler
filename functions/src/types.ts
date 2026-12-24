@@ -25,6 +25,13 @@ export interface School {
   name: string;
   targetStudents: number | null;
   trainedStudents: number | null;
+  exportLinksText?: string;
+  exportLinks?: string[];
+  exportLinksSubmittedAt?: string;
+  exportLinksSubmittedCount?: number;
+  exportLinksSubmittedHash?: string;
+  exportLinksTabName?: string;
+  exportLinksSheetUrl?: string;
 }
 
 export interface Photo {
@@ -36,6 +43,18 @@ export interface Photo {
   category?: PhotoCategory;
   uploadedAt: number;
   uploadedBy: string;
+}
+
+export interface ExportLinkEntry {
+  id: string;
+  schoolName: string;
+  rawText?: string;
+  links?: string[];
+  submittedAt?: string;
+  submittedCount?: number;
+  submittedHash?: string;
+  tabName?: string;
+  sheetUrl?: string;
 }
 
 export interface Visit {
@@ -51,6 +70,7 @@ export interface Visit {
   photoCounters?: Record<string, number>;
   photoCount?: number;
   adobeGalleryDone: boolean;
+  exportLinkEntries?: ExportLinkEntry[];
   reminder1SentAt?: FirebaseFirestore.Timestamp;
   reminder2SentAt?: FirebaseFirestore.Timestamp;
   missedNotifiedAt?: FirebaseFirestore.Timestamp;
@@ -61,6 +81,8 @@ export interface Visit {
 export interface AppSettings {
   stateLinks: Record<string, string>;
   driveLinks?: Record<string, string>;
+  exportLinksSheetId?: string;
+  exportLinksSheetUrl?: string;
   datahouseRootFolderId?: string;
   states: string[];
   reminderTimes: { first: string; second: string; secondEnabled: boolean };

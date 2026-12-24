@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo } from "react";
 import {
   Settings,
   Save,
-  Link as LinkIcon,
   Clock,
   ShieldCheck,
   CheckCircle2,
@@ -13,6 +12,8 @@ import {
   MapPin,
   PlugZap,
   AlertTriangle,
+  FileSpreadsheet,
+  Download,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -20,14 +21,20 @@ import {
   updateAppSettings,
   addNewStateToSettings,
   fetchAllTrainers,
+  fetchVisitsWithFilter,
   testDriveWebhookConnection,
   provisionAllApprovedTrainersToDrive,
+  provisionExportLinksSheet,
+  exportTrainerLinksWorkbook,
 } from "../../services/adminApi";
 import {
+  buildSpreadsheetUrl,
   collectAvailableStates,
   DATAHOUSE_ROOT_FOLDER_ID,
   DATAHOUSE_ROOT_FOLDER_URL,
   DATAHOUSE_ROOT_NAME,
+  EXPORT_LINKS_SHEET_NAME,
+  extractSpreadsheetId,
   lookupStateMapValue,
 } from "../../lib/driveConfig";
 import { AppSettings, AppUser } from "../../types";
@@ -49,6 +56,15 @@ export const AdminSettings: React.FC = () => {
   const [testingDrive, setTestingDrive] = useState<boolean>(false);
   const [syncingDrive, setSyncingDrive] = useState<boolean>(false);
   const [driveStatus, setDriveStatus] = useState<{
+    ok: boolean;
+    message: string;
+    details?: string;
+  } | null>(null);
+
+  // Unified Export Links Google Sheet provisioning & Excel backup states
+  const [provisioningSheet, setProvisioningSheet] = useState<boolean>(false);
+  const [downloadingSheetExcel, setDownloadingSheetExcel] = useState<boolean>(false);
+  const [sheetStatus, setSheetStatus] = useState<{
     ok: boolean;
     message: string;
     details?: string;
@@ -174,6 +190,55 @@ export const AdminSettings: React.FC = () => {
       setDriveStatus({ ok: false, message: err.message || "Folder sync failed" });
     } finally {
       setSyncingDrive(false);
+    }
+  };
+
+  const handleProvisionExportSheet = async () => {
+    if (!settings) return;
+    setProvisioningSheet(true);
+    setSheetStatus(null);
+    try {
+      await updateAppSettings(settings);
+      const res = await provisionExportLinksSheet(
+        trainers,
+        settings.exportLinksSheetId || settings.exportLinksSheetUrl
+      );
+      if (res.ok) {
+        const refreshed = await getAppSettings();
+        setSettings(refreshed);
+        setSheetStatus({
+          ok: true,
+          message: `Synced "${res.sheetName || EXPORT_LINKS_SHEET_NAME}" with ${res.tabsProvisioned || res.tabs?.length || 0} trainer tabs!`,
+          details: res.tabs?.length
+            ? `Active Tabs: ${res.tabs.join(", ")} (Columns: Timestamp | Date | School Name | Export Link)`
+            : undefined,
+        });
+        toast.success("Export Links Google Sheet & all trainer tabs provisioned!");
+      } else {
+        setSheetStatus({
+          ok: false,
+          message: res.error || res.message || "Could not provision Export Links Google Sheet.",
+          details:
+            "Open your Google Apps Script project, paste the updated scripts/google-drive-webhook.gs, run authorizeDriveAndSheets once, then Deploy → Manage deployments → Edit → New version → Deploy.",
+        });
+      }
+    } catch (err: any) {
+      setSheetStatus({ ok: false, message: err.message || "Export Sheet provisioning failed" });
+    } finally {
+      setProvisioningSheet(false);
+    }
+  };
+
+  const handleDownloadLinksWorkbook = async () => {
+    setDownloadingSheetExcel(true);
+    try {
+      const visits = await fetchVisitsWithFilter({ maxLimit: 1000 });
+      await exportTrainerLinksWorkbook(trainers, visits);
+      toast.success("Downloaded multi-tab Trainer Export Links Excel (.xlsx)!");
+    } catch (err: any) {
+      toast.error("Failed to download workbook: " + (err.message || "Error"));
+    } finally {
+      setDownloadingSheetExcel(false);
     }
   };
 
@@ -319,6 +384,116 @@ export const AdminSettings: React.FC = () => {
               <div>
                 <p className="font-bold">{driveStatus.message}</p>
                 {driveStatus.details && <p className="text-[11px] opacity-85 mt-0.5">{driveStatus.details}</p>}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Section 1B: Unified School-Wise Export Links Google Sheet Hub */}
+        <div className="rounded-2xl border border-indigo-200/90 dark:border-indigo-900/70 bg-gradient-to-br from-white via-indigo-50/20 to-violet-50/20 dark:from-slate-900 dark:via-indigo-950/15 dark:to-slate-900 p-6 shadow-sm flex flex-col gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-indigo-100 dark:border-indigo-900/50">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm">
+                <FileSpreadsheet className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  {settings.exportLinksSheetName || EXPORT_LINKS_SHEET_NAME} (Trainer Tabs Sheet)
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  School-wise student Adobe Express export links saved row-by-row under each trainer&apos;s personal tab (NOT state-wise)
+                </p>
+              </div>
+            </div>
+
+            {settings.exportLinksSheetUrl && (
+              <a
+                href={settings.exportLinksSheetUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition-colors self-start sm:self-auto"
+              >
+                <span>Open Export Links Sheet</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
+          </div>
+
+          {/* Visual Tab & Column Blueprint */}
+          <div className="rounded-xl bg-slate-950 text-slate-200 p-4 font-mono text-[11px] leading-relaxed overflow-x-auto border border-slate-800">
+            <div className="text-indigo-400 font-bold">
+              {EXPORT_LINKS_SHEET_NAME} <span className="text-slate-400">(inside {DATAHOUSE_ROOT_NAME})</span>
+            </div>
+            {(trainers.filter((t) => t.role === "trainer").length > 0
+              ? trainers.filter((t) => t.role === "trainer").map((t) => t.name)
+              : ["Anirudh", "Ashish Dokwal", "Test", "Sumit"]
+            ).map((tName, idx, arr) => (
+              <div key={tName} className="pl-3 text-sky-300">
+                {idx === arr.length - 1 ? "└──" : "├──"} Tab: <span className="text-emerald-300 font-bold">{tName}</span>{" "}
+                <span className="text-slate-400">→ Timestamp | Date | School Name | Export Link (1 link per row)</span>
+              </div>
+            ))}
+          </div>
+
+          <Input
+            label="Export Links Google Sheet URL or ID (Optional — leave blank to auto-create inside Datahouse)"
+            placeholder="Paste existing Google Sheet URL/ID or leave blank to auto-create..."
+            value={settings.exportLinksSheetUrl || settings.exportLinksSheetId || ""}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              const extractedId = extractSpreadsheetId(raw);
+              setSettings({
+                ...settings,
+                exportLinksSheetId: extractedId,
+                exportLinksSheetUrl: raw.startsWith("http")
+                  ? raw
+                  : buildSpreadsheetUrl(extractedId),
+              });
+            }}
+            helperText="When blank, clicking 'Create / Sync Export Links Sheet' automatically creates 'Trainer Export Links - Adobe Express' inside your Datahouse Drive folder with tabs for every trainer."
+          />
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <Button
+              type="button"
+              size="sm"
+              loading={provisioningSheet}
+              onClick={handleProvisionExportSheet}
+              icon={<FileSpreadsheet className="w-4 h-4" />}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold"
+            >
+              Create / Sync Export Links Sheet &amp; All Trainer Tabs
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={downloadingSheetExcel}
+              onClick={handleDownloadLinksWorkbook}
+              icon={<Download className="w-4 h-4 text-indigo-600" />}
+              className="border-indigo-300 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300"
+            >
+              Download Multi-Tab Links Excel (.xlsx)
+            </Button>
+          </div>
+
+          {sheetStatus && (
+            <div
+              className={`rounded-xl p-3.5 text-xs flex items-start gap-2.5 border ${
+                sheetStatus.ok
+                  ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+                  : "bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200"
+              }`}
+            >
+              {sheetStatus.ok ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              )}
+              <div>
+                <p className="font-bold">{sheetStatus.message}</p>
+                {sheetStatus.details && <p className="text-[11px] opacity-85 mt-0.5">{sheetStatus.details}</p>}
               </div>
             </div>
           )}

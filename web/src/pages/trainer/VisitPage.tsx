@@ -1,21 +1,37 @@
 import React, { useState, useEffect } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
-import { ArrowLeft, Save, Sparkles, Building2, Calendar as CalendarIcon, CheckCircle2, Lock } from "lucide-react";
+import { ArrowLeft, Save, Building2, Calendar as CalendarIcon, CheckCircle2, Lock } from "lucide-react";
 import { useAuth } from "../../hooks/useAuth";
 import { useAutosaveDraft } from "../../hooks/useAutosaveDraft";
-import { getVisit, savePlan, submitVisitCallable, submitActivitySheetLinks } from "../../services/visitsApi";
+import { getVisit, savePlan, submitVisitCallable, submitSchoolExportLinks } from "../../services/visitsApi";
 import { getAppSettings } from "../../services/adminApi";
 import { getLocalDraft, clearLocalDraft } from "../../lib/idb";
 import { validateForSubmit } from "../../lib/visitValidation";
-import { displayDateWithDay, displaySheetDate, dateKeyFromStr, isPastIST, isTodayIST } from "../../lib/dates";
+import { displayDateWithDay, dateKeyFromStr, isPastIST, isTodayIST } from "../../lib/dates";
+import {
+  buildExportLinksFingerprint,
+  formatSheetDateDmy,
+  getEntryExportLinks,
+  getVisitExportLinkEntries,
+  MIN_EXPORT_LINKS_PER_SCHOOL,
+} from "../../lib/exportLinks";
 import { DATAHOUSE_ROOT_FOLDER_URL, lookupStateMapValue } from "../../lib/driveConfig";
-import { Photo, School, Visit } from "../../types";
+import { ExportLinkEntry, Photo, School, Visit } from "../../types";
 import { Button } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
 import { SchoolCard } from "../../components/visit/SchoolCard";
 import { SubmitChecklist } from "../../components/visit/SubmitChecklist";
 import { SuccessCelebration } from "../../components/visit/SuccessCelebration";
 import { Skeleton } from "../../components/ui/Skeleton";
+
+function createEmptyLinkEntry(schoolName = ""): ExportLinkEntry {
+  return {
+    id: `entry_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    schoolName,
+    rawText: "",
+    links: [],
+  };
+}
 
 export const VisitPage: React.FC = () => {
   const { date: paramDate } = useParams<{ date: string }>();
@@ -40,16 +56,14 @@ export const VisitPage: React.FC = () => {
   ]);
   const [photosMap, setPhotosMap] = useState<Record<string, Photo[]>>({});
   const [adobeGalleryDone, setAdobeGalleryDone] = useState<boolean>(false);
+  const [exportLinkEntries, setExportLinkEntries] = useState<ExportLinkEntry[]>([
+    { id: "entry_1", schoolName: "", rawText: "", links: [] },
+  ]);
+  const [savingEntryId, setSavingEntryId] = useState<string | null>(null);
+
   const [adobeGalleryUrl, setAdobeGalleryUrl] = useState<string>("");
   const [driveFolderUrl, setDriveFolderUrl] = useState<string>("");
-
-  // Activity Submission Links states
-  const [activityLinksText, setActivityLinksText] = useState<string>("");
-  const [selectedSchoolName, setSelectedSchoolName] = useState<string>("");
-  const [activitySheetUrl, setActivitySheetUrl] = useState<string>("");
-  const [isSubmittingLinks, setIsSubmittingLinks] = useState<boolean>(false);
-  const [linksSubmittedCount, setLinksSubmittedCount] = useState<number>(0);
-  const [sheetSubmittedTab, setSheetSubmittedTab] = useState<string>("");
+  const [exportLinksSheetUrl, setExportLinksSheetUrl] = useState<string>("");
 
   const isPast = isPastIST(dateStr);
   const isToday = isTodayIST(dateStr);
@@ -59,7 +73,7 @@ export const VisitPage: React.FC = () => {
   const isReadOnly = isSubmitted || (isMissed && !isAdmin) || (isPast && !isAdmin);
 
   // Enable local IndexedDB autosave for drafts while editing
-  useAutosaveDraft(appUser?.uid, dateStr, schools, adobeGalleryDone, !isReadOnly);
+  useAutosaveDraft(appUser?.uid, dateStr, schools, adobeGalleryDone, !isReadOnly, exportLinkEntries);
 
   useEffect(() => {
     if (!appUser?.uid || !dateStr) return;
@@ -69,33 +83,25 @@ export const VisitPage: React.FC = () => {
     async function loadData() {
       setLoading(true);
       try {
-        // Load app settings for Adobe Express gallery link & Drive link
         const settings = await getAppSettings();
-        const sheetUrlMap: Record<string, string> = {
-          Delhi: "https://docs.google.com/spreadsheets/d/1DLLKjvoUoo0DO45w3EZJGMBQfJfUztDY4W8tfNnr2uw/edit?usp=sharing",
-          "Uttar Pradesh": "https://docs.google.com/spreadsheets/d/1Em3sqjwpjDO-dLffBrdNL5GDB3GxU3UBPMW5Qs3w3a8/edit?usp=drivesdk",
-          Uttarakhand: "https://docs.google.com/spreadsheets/d/1lSU9ZybieHdrja7jgcHETfouwvraljRQJm50lBI4EJU/edit?usp=drive_link",
-        };
-        if (mounted && appUser?.state) {
-          setAdobeGalleryUrl(
-            lookupStateMapValue(settings.stateLinks, appUser.state) ||
-              Object.values(settings.stateLinks || {}).find(Boolean) ||
-              ""
-          );
-          setDriveFolderUrl(
-            appUser.driveFolderUrl ||
-              lookupStateMapValue(settings.driveLinks, appUser.state) ||
-              settings.datahouseRootUrl ||
-              DATAHOUSE_ROOT_FOLDER_URL
-          );
-          setActivitySheetUrl(
-            lookupStateMapValue(settings.activitySheetLinks, appUser.state) ||
-              lookupStateMapValue(sheetUrlMap, appUser.state) ||
-              sheetUrlMap.Delhi
-          );
+        if (mounted) {
+          if (appUser?.state) {
+            setAdobeGalleryUrl(
+              lookupStateMapValue(settings.stateLinks, appUser.state) ||
+                Object.values(settings.stateLinks || {}).find(Boolean) ||
+                ""
+            );
+            setDriveFolderUrl(
+              appUser.driveFolderUrl ||
+                lookupStateMapValue(settings.driveLinks, appUser.state) ||
+                settings.datahouseRootUrl ||
+                DATAHOUSE_ROOT_FOLDER_URL
+            );
+          }
+          setExportLinksSheetUrl(settings.exportLinksSheetUrl || "");
         }
 
-        // Fetch visit from Firestore
+        // Fetch visit from store / Firestore
         const existing = await getVisit(visitId);
 
         if (mounted && existing) {
@@ -103,27 +109,45 @@ export const VisitPage: React.FC = () => {
           if (existing.schools?.length) {
             setSchoolCount(existing.schools.length);
             setSchools(existing.schools);
-            if (!selectedSchoolName && existing.schools[0]?.name) {
-              setSelectedSchoolName(existing.schools[0].name);
-            }
           }
           setPhotosMap(existing.photos || {});
           setAdobeGalleryDone(existing.adobeGalleryDone || false);
 
-          if (existing.adobeSubmissionLinks?.length) {
-            setActivityLinksText(existing.adobeSubmissionLinks.join("\n"));
-            setLinksSubmittedCount(existing.adobeSubmissionLinks.length);
-          }
-          if (existing.adobeSubmissionStatus === "SUBMITTED") {
-            setSheetSubmittedTab(existing.trainerName || appUser?.name || "Trainer");
+          const existingEntries = getVisitExportLinkEntries(existing);
+          if (existingEntries.length > 0) {
+            setExportLinkEntries(existingEntries);
+            const savedTabUrl = existingEntries.find((e) => e.sheetUrl)?.sheetUrl;
+            if (savedTabUrl) {
+              setExportLinksSheetUrl((prev) => prev || savedTabUrl);
+            }
+          } else {
+            setExportLinkEntries([
+              {
+                id: "entry_1",
+                schoolName: existing.schools?.[0]?.name || "",
+                rawText: "",
+                links: [],
+              },
+            ]);
           }
         } else if (mounted && appUser) {
-          // If no visit exists, check for offline local draft
           const localDraft = await getLocalDraft(appUser.uid, dateStr);
           if (localDraft && localDraft.schools?.length) {
             setSchools(localDraft.schools);
             setSchoolCount(localDraft.schools.length);
             setAdobeGalleryDone(localDraft.adobeGalleryDone);
+            if (localDraft.exportLinkEntries?.length) {
+              setExportLinkEntries(localDraft.exportLinkEntries);
+            } else {
+              setExportLinkEntries([
+                {
+                  id: "entry_1",
+                  schoolName: localDraft.schools[0]?.name || "",
+                  rawText: "",
+                  links: [],
+                },
+              ]);
+            }
           }
         }
       } catch (err) {
@@ -165,8 +189,26 @@ export const VisitPage: React.FC = () => {
 
   const handleUpdateSchool = (idx: number, patch: Partial<School>) => {
     setSchools((prev) => {
+      const prevName = (prev[idx]?.name || "").trim();
       const copy = [...prev];
       copy[idx] = { ...copy[idx], ...patch };
+
+      // Keep the first Export Links entry's school name gently synced while it hasn't been customized yet
+      if (idx === 0 && typeof patch.name === "string") {
+        const nextName = patch.name;
+        setExportLinkEntries((entries) => {
+          if (entries.length === 0) return entries;
+          const first = entries[0];
+          const firstName = (first.schoolName || "").trim();
+          if (!first.submittedAt && (firstName === "" || firstName === prevName)) {
+            const nextEntries = [...entries];
+            nextEntries[0] = { ...first, schoolName: nextName };
+            return nextEntries;
+          }
+          return entries;
+        });
+      }
+
       return copy;
     });
   };
@@ -192,7 +234,33 @@ export const VisitPage: React.FC = () => {
     }));
   };
 
-  // Step 1: Save Morning Plan
+  // Export Link Entry handlers ('+' button to add another school's links)
+  const handleAddExportLinkEntry = () => {
+    if (isReadOnly) return;
+    setExportLinkEntries((prev) => {
+      const usedNames = new Set(prev.map((e) => (e.schoolName || "").trim().toLowerCase()).filter(Boolean));
+      const nextUnusedSchool =
+        schools.find((s) => s.name?.trim() && !usedNames.has(s.name.trim().toLowerCase()))?.name || "";
+      return [...prev, createEmptyLinkEntry(nextUnusedSchool)];
+    });
+  };
+
+  const handleUpdateExportLinkEntry = (entryId: string, patch: Partial<ExportLinkEntry>) => {
+    if (isReadOnly) return;
+    setExportLinkEntries((prev) =>
+      prev.map((e) => (e.id === entryId ? { ...e, ...patch } : e))
+    );
+  };
+
+  const handleRemoveExportLinkEntry = (entryId: string) => {
+    if (isReadOnly) return;
+    setExportLinkEntries((prev) => {
+      if (prev.length <= 1) return prev;
+      return prev.filter((e) => e.id !== entryId);
+    });
+  };
+
+  // Step 1: Save Morning Plan / Draft Visit Progress
   const handleSavePlan = async () => {
     if (!appUser?.uid) return;
     setSavingPlan(true);
@@ -207,12 +275,12 @@ export const VisitPage: React.FC = () => {
         dateKey: dateKeyFromStr(dateStr),
         schools,
         adobeGalleryDone,
+        exportLinkEntries,
       });
 
-      setSaveSuccessMsg("Morning plan saved! Date is marked as Planned.");
+      setSaveSuccessMsg("Visit plan saved! Date is marked as Planned.");
       setTimeout(() => setSaveSuccessMsg(null), 4000);
 
-      // Refresh local visit state
       const updated = await getVisit(visitId);
       if (updated) setVisit(updated);
     } catch (err: any) {
@@ -222,95 +290,168 @@ export const VisitPage: React.FC = () => {
     }
   };
 
-  // Submit bulk Adobe Express activity links to the state Google Sheet
-  const handleSubmitLinksToSheet = async () => {
-    if (!appUser?.name) return;
-    const clean = activityLinksText
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 5 && (s.startsWith("http://") || s.startsWith("https://")));
+  // Save a single Export Links entry to Google Sheet (Timestamp • Auto-picked Date • School Name • Bifurcated Links → Trainer tab)
+  const handleSaveExportLinkEntry = async (entryId: string) => {
+    if (!appUser?.uid || !appUser?.name) return;
+    const entry = exportLinkEntries.find((e) => e.id === entryId);
+    if (!entry) return;
 
-    if (clean.length === 0) {
-      alert("Please enter at least one valid Adobe Express link (starting with http:// or https://)");
+    const schoolName = (entry.schoolName || "").trim();
+    if (!schoolName) {
+      alert("Please enter or pick a School Name before saving export links.");
       return;
     }
 
-    setIsSubmittingLinks(true);
+    const cleanLinks = getEntryExportLinks(entry);
+    if (cleanLinks.length < MIN_EXPORT_LINKS_PER_SCHOOL) {
+      alert(
+        `Please paste at least ${MIN_EXPORT_LINKS_PER_SCHOOL} unique valid Adobe Express export links for "${schoolName}" (${cleanLinks.length}/${MIN_EXPORT_LINKS_PER_SCHOOL} detected).`
+      );
+      return;
+    }
+
+    setSavingEntryId(entryId);
+    setSaveSuccessMsg(null);
     try {
-      const schoolName = selectedSchoolName || schools[0]?.name || "School Visit";
-      const displayDate = displaySheetDate(dateStr);
-      const res = await submitActivitySheetLinks({
+      const res = await submitSchoolExportLinks({
         visitId,
-        state: appUser.state || "Delhi",
+        trainerId: appUser.uid,
         trainerName: appUser.name,
+        state: appUser.state || "Delhi",
         date: dateStr,
-        displayDate,
+        displayDate: formatSheetDateDmy(dateStr),
+        entryId: entry.id,
+        schoolId: entry.id,
         schoolName,
-        links: clean,
+        links: cleanLinks,
+        rawText: entry.rawText,
       });
 
-      setLinksSubmittedCount(clean.length);
-      setSheetSubmittedTab(res.tabName || appUser.name);
-      setSaveSuccessMsg(`Recorded ${clean.length} activity links into Google Sheet (tab: "${res.tabName || appUser.name}")!`);
-      setTimeout(() => setSaveSuccessMsg(null), 5000);
+      const hash = buildExportLinksFingerprint(schoolName, res.links);
+      const nextEntries = exportLinkEntries.map((e) =>
+        e.id === entryId
+          ? {
+              ...e,
+              schoolName,
+              links: res.links,
+              submittedAt: res.timestamp,
+              submittedCount: res.rowsAdded,
+              submittedHash: hash,
+              tabName: res.tabName || appUser.name,
+              sheetUrl: res.tabUrl || res.sheetUrl || e.sheetUrl,
+            }
+          : e
+      );
+      setExportLinkEntries(nextEntries);
 
-      // Refresh local visit state
-      const updated = await getVisit(visitId);
-      if (updated) setVisit(updated);
-    } catch (err: any) {
-      alert("Error submitting links to Google Sheet: " + (err.message || "Failed to submit"));
-    } finally {
-      setIsSubmittingLinks(false);
-    }
-  };
+      if (res.tabUrl || res.sheetUrl) {
+        setExportLinksSheetUrl(res.tabUrl || res.sheetUrl || "");
+      }
 
-  // Step 2: Final Submit Day's Work
-  const handleSubmitDay = async () => {
-    if (!visitId) return;
-
-    // First ensure latest school numbers are saved
-    setSubmitting(true);
-    try {
+      // Persist updated entries to visit immediately
       await savePlan({
-        trainerId: appUser!.uid,
-        trainerName: appUser!.name,
-        state: appUser!.state,
+        trainerId: appUser.uid,
+        trainerName: appUser.name,
+        state: appUser.state,
         date: dateStr,
         dateKey: dateKeyFromStr(dateStr),
         schools,
         adobeGalleryDone,
+        exportLinkEntries: nextEntries,
       });
 
-      // If trainer entered activity links that haven't been submitted yet, auto-submit them
-      const clean = activityLinksText
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter((s) => s.length > 5 && (s.startsWith("http://") || s.startsWith("https://")));
-      if (clean.length > 0 && linksSubmittedCount === 0) {
-        try {
-          const schoolName = selectedSchoolName || schools[0]?.name || "School Visit";
-          const displayDate = displaySheetDate(dateStr);
-          await submitActivitySheetLinks({
+      const updated = await getVisit(visitId);
+      if (updated) setVisit(updated);
+
+      setSaveSuccessMsg(
+        res.syncedToGoogleSheet
+          ? `Saved ${res.rowsAdded} bifurcated links for "${schoolName}" in Google Sheet tab "${res.tabName || appUser.name}" (${res.timestamp})!`
+          : `Saved ${res.rowsAdded} bifurcated links for "${schoolName}" (${res.timestamp}). ${res.warning || ""}`.trim()
+      );
+      setTimeout(() => setSaveSuccessMsg(null), 6000);
+    } catch (err: any) {
+      alert("Error saving export links: " + (err.message || "Failed to save"));
+    } finally {
+      setSavingEntryId(null);
+    }
+  };
+
+  // Step 2: Final Submit Day's Work (auto-saves any unsaved Export Links entries before locking)
+  const handleSubmitDay = async () => {
+    if (!visitId || !appUser) return;
+
+    const preCheck = validateForSubmit({
+      schools,
+      photos: photosMap,
+      adobeGalleryDone,
+      exportLinkEntries,
+    });
+    if (!preCheck.ok) {
+      alert("Still missing: " + preCheck.missing.join(", "));
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const finalizedEntries: ExportLinkEntry[] = [...exportLinkEntries];
+
+      for (let i = 0; i < finalizedEntries.length; i++) {
+        const entry = finalizedEntries[i];
+        const schoolName = (entry.schoolName || "").trim();
+        const cleanLinks = getEntryExportLinks(entry);
+        const currentHash = buildExportLinksFingerprint(schoolName, cleanLinks);
+
+        if (
+          schoolName &&
+          cleanLinks.length >= MIN_EXPORT_LINKS_PER_SCHOOL &&
+          entry.submittedHash !== currentHash
+        ) {
+          const res = await submitSchoolExportLinks({
             visitId,
-            state: appUser!.state || "Delhi",
-            trainerName: appUser!.name,
+            trainerId: appUser.uid,
+            trainerName: appUser.name,
+            state: appUser.state || "Delhi",
             date: dateStr,
-            displayDate,
+            displayDate: formatSheetDateDmy(dateStr),
+            entryId: entry.id,
+            schoolId: entry.id,
             schoolName,
-            links: clean,
+            links: cleanLinks,
+            rawText: entry.rawText,
           });
-          setLinksSubmittedCount(clean.length);
-          setSheetSubmittedTab(appUser!.name);
-        } catch (linkErr) {
-          console.warn("Auto-submitting links notice:", linkErr);
+
+          finalizedEntries[i] = {
+            ...entry,
+            schoolName,
+            links: res.links,
+            submittedAt: res.timestamp,
+            submittedCount: res.rowsAdded,
+            submittedHash: buildExportLinksFingerprint(schoolName, res.links),
+            tabName: res.tabName || appUser.name,
+            sheetUrl: res.tabUrl || res.sheetUrl || entry.sheetUrl,
+          };
+
+          if (res.tabUrl || res.sheetUrl) {
+            setExportLinksSheetUrl(res.tabUrl || res.sheetUrl || "");
+          }
         }
       }
 
-      // Call cloud function to validate & lock
-      await submitVisitCallable(visitId);
+      setExportLinkEntries(finalizedEntries);
 
-      // Clear offline draft
-      await clearLocalDraft(appUser!.uid, dateStr);
+      await savePlan({
+        trainerId: appUser.uid,
+        trainerName: appUser.name,
+        state: appUser.state,
+        date: dateStr,
+        dateKey: dateKeyFromStr(dateStr),
+        schools,
+        adobeGalleryDone,
+        exportLinkEntries: finalizedEntries,
+      });
+
+      await submitVisitCallable(visitId);
+      await clearLocalDraft(appUser.uid, dateStr);
 
       const refreshed = await getVisit(visitId);
       if (refreshed) setVisit(refreshed);
@@ -328,6 +469,7 @@ export const VisitPage: React.FC = () => {
     schools,
     photos: photosMap,
     adobeGalleryDone,
+    exportLinkEntries,
   });
 
   if (loading) {
@@ -394,7 +536,7 @@ export const VisitPage: React.FC = () => {
 
       {saveSuccessMsg && (
         <div className="p-3.5 rounded-xl bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 text-xs text-violet-800 dark:text-violet-300 font-medium flex items-center gap-2 animate-fadeIn">
-          <CheckCircle2 className="w-4 h-4 text-violet-600" />
+          <CheckCircle2 className="w-4 h-4 text-violet-600 shrink-0" />
           <span>{saveSuccessMsg}</span>
         </div>
       )}
@@ -457,23 +599,22 @@ export const VisitPage: React.FC = () => {
         ))}
       </div>
 
-      {/* STEP 2: Submission Checklist & Verification */}
+      {/* STEP 2: Submission Checklist, Adobe Gallery Checkbox & Export Links (+ button for additional schools) */}
       <SubmitChecklist
         adobeGalleryUrl={adobeGalleryUrl}
-        activitySheetUrl={activitySheetUrl}
-        stateName={appUser?.state || "Delhi"}
+        exportLinksSheetUrl={exportLinksSheetUrl}
         trainerName={appUser?.name || "Trainer"}
-        availableSchools={schools.map((s, i) => ({ id: s.id || `s${i}`, name: s.name || `School ${i + 1}` }))}
-        selectedSchoolName={selectedSchoolName || schools[0]?.name || ""}
-        onSelectSchoolName={setSelectedSchoolName}
+        visitDate={dateStr}
+        schools={schools}
+        assignedSchools={appUser?.assignedSchools || []}
         adobeGalleryDone={adobeGalleryDone}
         onToggleAdobeGallery={setAdobeGalleryDone}
-        activityLinksText={activityLinksText}
-        onChangeActivityLinksText={setActivityLinksText}
-        onSubmitLinksToSheet={handleSubmitLinksToSheet}
-        isSubmittingLinks={isSubmittingLinks}
-        linksSubmittedCount={linksSubmittedCount}
-        sheetSubmittedTab={sheetSubmittedTab}
+        exportLinkEntries={exportLinkEntries}
+        onAddExportLinkEntry={handleAddExportLinkEntry}
+        onUpdateExportLinkEntry={handleUpdateExportLinkEntry}
+        onRemoveExportLinkEntry={handleRemoveExportLinkEntry}
+        onSaveExportLinkEntry={handleSaveExportLinkEntry}
+        savingEntryId={savingEntryId}
         missingItems={validation.missing}
         warnings={validation.warnings}
         onSubmit={handleSubmitDay}
@@ -481,7 +622,6 @@ export const VisitPage: React.FC = () => {
         isReadOnly={isReadOnly}
         visitStatus={visit?.status}
       />
-
 
       {/* Celebration Modal on Successful Submit */}
       {showCelebration && (

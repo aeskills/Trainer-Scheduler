@@ -11,15 +11,23 @@ import {
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { auth, db, functions } from "../lib/firebase";
-import { Photo, PhotoCategory, School, Visit } from "../types";
+import { ExportLinkEntry, Photo, PhotoCategory, School, Visit } from "../types";
 import { compressImage, createThumbnailDataUrl } from "../lib/imageCompress";
 import { mockStore } from "../lib/mockStore";
 import { validateForSubmit } from "../lib/visitValidation";
 import { formatISTDate, getNowInIST, dateKeyFromStr } from "../lib/dates";
 import {
+  buildExportLinksFingerprint,
+  extractExportLinks,
+  formatISTTimestamp,
+  formatSheetDateDmy,
+  MIN_EXPORT_LINKS_PER_SCHOOL,
+} from "../lib/exportLinks";
+import {
   buildDrivePhotoFileName,
   DATAHOUSE_ROOT_FOLDER_ID,
   DATAHOUSE_ROOT_FOLDER_URL,
+  extractSpreadsheetId,
   getNextExtraPhotoIndex,
   lookupStateMapValue,
   normalizeStateName,
@@ -78,7 +86,7 @@ export async function getVisit(visitId: string): Promise<Visit | null> {
   return { ...snap.data(), id: snap.id } as Visit;
 }
 
-/** Save or update the morning plan (schools & numbers) */
+/** Save or update the morning plan (schools, numbers, & export link entries) */
 export async function savePlan(params: {
   trainerId: string;
   trainerName: string;
@@ -87,10 +95,15 @@ export async function savePlan(params: {
   dateKey: number;
   schools: School[];
   adobeGalleryDone?: boolean;
+  exportLinkEntries?: ExportLinkEntry[];
 }): Promise<void> {
   const visitId = `${params.trainerId}_${params.date}`;
   if (isDemo) {
     const existing = mockStore.getVisit(visitId);
+    const nextEntries =
+      params.exportLinkEntries !== undefined
+        ? params.exportLinkEntries
+        : existing?.exportLinkEntries;
     mockStore.saveVisit({
       id: visitId,
       trainerId: params.trainerId,
@@ -101,6 +114,7 @@ export async function savePlan(params: {
       status: existing?.status || "PLANNED",
       schools: params.schools,
       adobeGalleryDone: params.adobeGalleryDone !== undefined ? params.adobeGalleryDone : existing?.adobeGalleryDone || false,
+      ...(nextEntries !== undefined ? { exportLinkEntries: nextEntries } : {}),
       photoCount: existing?.photoCount || 0,
       photos: existing?.photos || {},
     });
@@ -119,6 +133,7 @@ export async function savePlan(params: {
       status: "PLANNED",
       schools: params.schools,
       adobeGalleryDone: params.adobeGalleryDone || false,
+      ...(params.exportLinkEntries ? { exportLinkEntries: params.exportLinkEntries } : {}),
       photoCount: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -130,6 +145,9 @@ export async function savePlan(params: {
     };
     if (params.adobeGalleryDone !== undefined) {
       data.adobeGalleryDone = params.adobeGalleryDone;
+    }
+    if (params.exportLinkEntries !== undefined) {
+      data.exportLinkEntries = params.exportLinkEntries;
     }
     await updateDoc(ref, data);
   }
@@ -490,79 +508,238 @@ export async function submitVisitCallable(visitId: string): Promise<void> {
   await fn({ visitId });
 }
 
-export interface SubmitSheetLinksParams {
+export interface SubmitSchoolExportLinksParams {
   visitId?: string;
-  state: string;
+  trainerId?: string;
   trainerName: string;
-  date: string;
-  displayDate?: string;
+  state?: string;
+  date: string; // yyyy-MM-dd
+  displayDate?: string; // DD/MM/YYYY
+  entryId?: string;
+  schoolId: string;
   schoolName: string;
   links: string[];
+  rawText?: string;
+  timestamp?: string;
 }
 
-export interface SubmitSheetLinksResult {
+export interface SubmitSchoolExportLinksResult {
   ok: boolean;
-  tabName?: string;
-  rowsAdded?: number;
+  syncedToGoogleSheet: boolean;
+  sheetId?: string;
+  sheetName?: string;
   sheetUrl?: string;
+  tabUrl?: string;
+  tabName?: string;
+  timestamp: string;
+  date: string;
+  schoolName: string;
+  rowsAdded: number;
+  links: string[];
   message?: string;
+  warning?: string;
   error?: string;
 }
 
 /**
- * Submits Adobe Express student activity links to the state Google Sheet.
- * Appends rows under the trainer's tab name.
+ * Submits bifurcated Adobe Express student export links for a single school visit
+ * into the unified Export Links Google Sheet under the trainer's personal tab.
+ * Columns written row-by-row (one single link per row):
+ *   Timestamp | Date | School Name | Export Link
  */
-export async function submitActivitySheetLinks(
-  params: SubmitSheetLinksParams
-): Promise<SubmitSheetLinksResult> {
-  const cleanLinks = params.links
-    .map((l) => l.trim())
-    .filter((l) => l.length > 5 && (l.startsWith("http://") || l.startsWith("https://")));
-
-  if (cleanLinks.length === 0) {
-    throw new Error("Please enter at least one valid link starting with http:// or https://");
+export async function submitSchoolExportLinks(
+  params: SubmitSchoolExportLinksParams
+): Promise<SubmitSchoolExportLinksResult> {
+  const schoolName = (params.schoolName || "").trim();
+  if (!schoolName) {
+    throw new Error("Please enter the school name before saving export links.");
   }
 
-  // Update visit in mockStore if in demo mode or visitId exists
-  if (params.visitId) {
+  const parsed = extractExportLinks(params.rawText ?? params.links);
+  const cleanLinks = parsed.links;
+
+  if (cleanLinks.length < MIN_EXPORT_LINKS_PER_SCHOOL) {
+    throw new Error(
+      `Please paste at least ${MIN_EXPORT_LINKS_PER_SCHOOL} unique valid Adobe Express export links for "${schoolName}" (${cleanLinks.length}/${MIN_EXPORT_LINKS_PER_SCHOOL} detected).`
+    );
+  }
+
+  const timestamp = params.timestamp || formatISTTimestamp();
+  const sheetDate = params.displayDate || formatSheetDateDmy(params.date);
+  const settings = mockStore.getSettings();
+  const rootFolderId = settings.datahouseRootFolderId || DATAHOUSE_ROOT_FOLDER_ID;
+  const sheetId = extractSpreadsheetId(settings.exportLinksSheetId || settings.exportLinksSheetUrl);
+  const webhookUrl = (settings.driveWebhookUrl || "").trim();
+
+  const payload = {
+    action: "submitSchoolExportLinks",
+    rootFolderId,
+    sheetId,
+    webhookUrl,
+    visitId: params.visitId,
+    trainerId: params.trainerId,
+    trainerName: params.trainerName,
+    state: normalizeStateName(params.state || "Delhi"),
+    date: params.date,
+    displayDate: sheetDate,
+    timestamp,
+    schoolId: params.schoolId,
+    schoolName,
+    exportLinks: cleanLinks,
+  };
+
+  let apiResult: any = null;
+
+  // 1. Try local Vite dev API first (logs locally + forwards live to Apps Script webhook)
+  try {
+    const res = await fetch("/api/submit-sheet-links", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const ct = res.headers?.get?.("content-type") || "";
+    if (res.ok && ct.includes("application/json")) {
+      apiResult = await res.json();
+    }
+  } catch {
+    // Expected on static hosting (e.g. GitHub Pages)
+  }
+
+  // 2. Direct Apps Script Web App fallback (works on GitHub Pages / static deployments)
+  if ((!apiResult || apiResult.reason === "LOCAL_API_UNAVAILABLE") && webhookUrl) {
+    try {
+      const directResp = await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload),
+      });
+      const text = await directResp.text();
+      const parsedDirect = JSON.parse(text);
+      if (parsedDirect?.ok && parsedDirect?.schemaVersion === 2) {
+        apiResult = parsedDirect;
+      } else {
+        apiResult = {
+          ok: true,
+          syncedToGoogleSheet: false,
+          warning:
+            "Redeploy updated scripts/google-drive-webhook.gs to sync directly into the unified 4-column Export Links Google Sheet.",
+        };
+      }
+    } catch (directErr: any) {
+      apiResult = {
+        ok: true,
+        syncedToGoogleSheet: false,
+        warning: directErr?.message || "Saved in portal; redeploy Apps Script to enable live Google Sheet sync.",
+      };
+    }
+  }
+
+  const syncedToGoogleSheet = Boolean(
+    apiResult?.ok &&
+      (apiResult?.syncedToGoogleSheet === true || apiResult?.schemaVersion === 2)
+  );
+
+  const resolvedSheetId = extractSpreadsheetId(apiResult?.sheetId || apiResult?.sheetUrl) || sheetId;
+  const resolvedSheetUrl =
+    apiResult?.sheetUrl ||
+    settings.exportLinksSheetUrl ||
+    (resolvedSheetId ? `https://docs.google.com/spreadsheets/d/${resolvedSheetId}/edit` : "");
+  const resolvedTabUrl = apiResult?.tabUrl || resolvedSheetUrl;
+  const resolvedTabName = apiResult?.tabName || params.trainerName;
+  const resolvedTimestamp = apiResult?.timestamp || timestamp;
+  const resolvedDate = apiResult?.date || sheetDate;
+
+  // Auto-cache newly created/resolved Export Links Google Sheet ID & URL into settings
+  if (resolvedSheetId && resolvedSheetUrl && settings.exportLinksSheetId !== resolvedSheetId) {
+    mockStore.saveSettings({
+      exportLinksSheetId: resolvedSheetId,
+      exportLinksSheetUrl: resolvedSheetUrl,
+    });
+  }
+
+  const hash = buildExportLinksFingerprint(schoolName, cleanLinks);
+
+  // Persist entry's saved export links metadata into local visit store when present
+  if (params.visitId && isDemo) {
     const existing = mockStore.getVisit(params.visitId);
     if (existing) {
+      const targetEntryId = params.entryId || params.schoolId;
+      const existingEntries = Array.isArray(existing.exportLinkEntries)
+        ? [...existing.exportLinkEntries]
+        : [];
+      const savedEntry: ExportLinkEntry = {
+        id: targetEntryId,
+        schoolName,
+        rawText: params.rawText ?? cleanLinks.join("\n"),
+        links: cleanLinks,
+        submittedAt: resolvedTimestamp,
+        submittedCount: cleanLinks.length,
+        submittedHash: hash,
+        tabName: resolvedTabName,
+        sheetUrl: resolvedTabUrl || undefined,
+      };
+      const idx = existingEntries.findIndex((e) => e.id === targetEntryId);
+      if (idx >= 0) {
+        existingEntries[idx] = { ...existingEntries[idx], ...savedEntry };
+      } else {
+        existingEntries.push(savedEntry);
+      }
+
+      const allVisitLinks = existingEntries.flatMap((e) => e.links || []);
       mockStore.saveVisit({
         ...existing,
-        adobeSubmissionLinks: cleanLinks,
+        exportLinkEntries: existingEntries,
+        adobeSubmissionLinks: allVisitLinks,
         adobeSubmissionStatus: "SUBMITTED",
         adobeSubmissionDate: params.date,
       });
     }
   }
 
-  // Call the /api/submit-sheet-links endpoint
-  try {
-    const res = await fetch("/api/submit-sheet-links", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...params,
-        links: cleanLinks,
-      }),
-    });
-    const data = await res.json();
-    return data;
-  } catch (err: any) {
-    console.error("Failed to submit sheet links via API:", err);
-    const sheetUrlMap: Record<string, string> = {
-      Delhi: "https://docs.google.com/spreadsheets/d/1DLLKjvoUoo0DO45w3EZJGMBQfJfUztDY4W8tfNnr2uw/edit?usp=sharing",
-      UP: "https://docs.google.com/spreadsheets/d/1Em3sqjwpjDO-dLffBrdNL5GDB3GxU3UBPMW5Qs3w3a8/edit?usp=drivesdk",
-      UK: "https://docs.google.com/spreadsheets/d/1lSU9ZybieHdrja7jgcHETfouwvraljRQJm50lBI4EJU/edit?usp=drive_link",
-    };
-    return {
-      ok: true,
-      tabName: params.trainerName,
-      rowsAdded: cleanLinks.length,
-      sheetUrl: sheetUrlMap[params.state] || sheetUrlMap.Delhi,
-      message: `Recorded ${cleanLinks.length} links for ${params.trainerName}`,
-    };
-  }
+  mockStore.addActivityLog(params.trainerName, "school.export_links_saved", {
+    visitId: params.visitId,
+    schoolName,
+    date: resolvedDate,
+    timestamp: resolvedTimestamp,
+    count: cleanLinks.length,
+    tabName: resolvedTabName,
+    syncedToGoogleSheet,
+  });
+
+  return {
+    ok: true,
+    syncedToGoogleSheet,
+    sheetId: resolvedSheetId || undefined,
+    sheetName: apiResult?.sheetName,
+    sheetUrl: resolvedSheetUrl || undefined,
+    tabUrl: resolvedTabUrl || undefined,
+    tabName: resolvedTabName,
+    timestamp: resolvedTimestamp,
+    date: resolvedDate,
+    schoolName,
+    rowsAdded: cleanLinks.length,
+    links: cleanLinks,
+    message: syncedToGoogleSheet
+      ? `Saved ${cleanLinks.length} links for "${schoolName}" into Google Sheet tab "${resolvedTabName}" at ${resolvedTimestamp}.`
+      : `Saved ${cleanLinks.length} links for "${schoolName}" in portal at ${resolvedTimestamp}.`,
+    warning: apiResult?.warning,
+  };
+}
+
+/** @deprecated Kept as backward-compatible wrapper around submitSchoolExportLinks */
+export async function submitActivitySheetLinks(params: {
+  visitId?: string;
+  state: string;
+  trainerName: string;
+  date: string;
+  displayDate?: string;
+  schoolName: string;
+  schoolId?: string;
+  links: string[];
+}): Promise<SubmitSchoolExportLinksResult> {
+  return submitSchoolExportLinks({
+    ...params,
+    schoolId: params.schoolId || "s1",
+  });
 }
 

@@ -13,14 +13,16 @@ import {
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { db, functions } from "../lib/firebase";
-import { ActivityLog, AppSettings, AppUser, EmailLog, Visit, WeeklyAuditBatch } from "../types";
+import { ActivityLog, AppSettings, AppUser, EmailLog, ExportLinkRow, Visit, WeeklyAuditBatch } from "../types";
 import { mockStore } from "../lib/mockStore";
 import {
   DATAHOUSE_ROOT_FOLDER_ID,
   DATAHOUSE_ROOT_FOLDER_URL,
   DEFAULT_STATES,
+  extractSpreadsheetId,
   normalizeStateName,
 } from "../lib/driveConfig";
+import { formatSheetDateDmy, getEntryExportLinks, getVisitExportLinkEntries } from "../lib/exportLinks";
 
 const isDemo =
   import.meta.env.VITE_DEMO_MODE === "true" ||
@@ -46,8 +48,24 @@ export interface DriveProvisionResult {
     string,
     { driveFolderId: string; driveFolderUrl: string; stateDriveFolderUrl: string; state: string }
   >;
+  exportLinksSheetId?: string;
+  exportLinksSheetUrl?: string;
+  trainerTabUrl?: string;
   hierarchy?: string;
   executingUser?: string;
+  error?: string;
+  message?: string;
+}
+
+export interface ExportSheetProvisionResult {
+  ok: boolean;
+  schemaVersion?: number;
+  sheetId?: string;
+  sheetName?: string;
+  sheetUrl?: string;
+  tabs?: string[];
+  trainerTabUrls?: Record<string, string>;
+  tabsProvisioned?: number;
   error?: string;
   message?: string;
 }
@@ -149,13 +167,23 @@ export const provisionTrainerDriveFolders = async (
     };
     mockStore.saveUser(patch);
 
-    if (res.stateFolderUrl) {
+    if (res.stateFolderUrl || res.exportLinksSheetUrl) {
       const currentSettings = mockStore.getSettings();
       mockStore.saveSettings({
-        driveLinks: {
-          ...(currentSettings.driveLinks || {}),
-          [canonicalState]: res.stateFolderUrl,
-        },
+        ...(res.stateFolderUrl
+          ? {
+              driveLinks: {
+                ...(currentSettings.driveLinks || {}),
+                [canonicalState]: res.stateFolderUrl,
+              },
+            }
+          : {}),
+        ...(res.exportLinksSheetId && res.exportLinksSheetUrl
+          ? {
+              exportLinksSheetId: res.exportLinksSheetId,
+              exportLinksSheetUrl: res.exportLinksSheetUrl,
+            }
+          : {}),
       });
     }
 
@@ -203,6 +231,17 @@ export const provisionAllApprovedTrainersToDrive = async (
           ...(currentSettings.driveLinks || {}),
           ...res.stateLinks,
         },
+        ...(res.exportLinksSheetId && res.exportLinksSheetUrl
+          ? {
+              exportLinksSheetId: res.exportLinksSheetId,
+              exportLinksSheetUrl: res.exportLinksSheetUrl,
+            }
+          : {}),
+      });
+    } else if (res.exportLinksSheetId && res.exportLinksSheetUrl) {
+      mockStore.saveSettings({
+        exportLinksSheetId: res.exportLinksSheetId,
+        exportLinksSheetUrl: res.exportLinksSheetUrl,
       });
     }
     if (res.trainerFolders) {
@@ -222,6 +261,226 @@ export const provisionAllApprovedTrainersToDrive = async (
   }
 
   return res;
+};
+
+/**
+ * Provision or sync the unified "Trainer Export Links - Adobe Express" Google Sheet
+ * inside Trainer Scheduler Portal Datahouse with a personal tab for every active trainer
+ * and exact 4 columns: Timestamp | Date | School Name | Export Link.
+ */
+export const provisionExportLinksSheet = async (
+  trainers: AppUser[],
+  customSheetIdOrUrl?: string
+): Promise<ExportSheetProvisionResult> => {
+  const settings = mockStore.getSettings();
+  const rootFolderId = settings.datahouseRootFolderId || DATAHOUSE_ROOT_FOLDER_ID;
+  const sheetId = extractSpreadsheetId(
+    customSheetIdOrUrl ?? settings.exportLinksSheetId ?? settings.exportLinksSheetUrl
+  );
+  const webhookUrl = (settings.driveWebhookUrl || "").trim();
+  const trainerNames = trainers
+    .filter((t) => t.role === "trainer" && t.status !== "Rejected" && t.status !== "Deactivated")
+    .map((t) => t.name)
+    .filter(Boolean);
+
+  const payload = {
+    action: "provisionExportLinksSheet",
+    rootFolderId,
+    sheetId,
+    webhookUrl,
+    trainers: trainerNames,
+  };
+
+  let res: ExportSheetProvisionResult | null = null;
+
+  // 1. Try local dev proxy first
+  try {
+    const resp = await fetch("/api/provision-export-sheet", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const ct = resp.headers?.get?.("content-type") || "";
+    if (resp.ok && ct.includes("application/json")) {
+      res = (await resp.json()) as ExportSheetProvisionResult;
+    }
+  } catch {
+    // Expected on static hosting
+  }
+
+  // 2. Direct Apps Script Web App fallback for static deployments
+  if (!res && webhookUrl) {
+    try {
+      const direct = await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "provisionExportLinksSheet",
+          rootFolderId,
+          sheetId,
+          trainers: trainerNames,
+        }),
+      });
+      const parsed = (await direct.json()) as ExportSheetProvisionResult;
+      if (parsed?.ok && parsed?.schemaVersion === 2) {
+        res = parsed;
+      } else {
+        res = {
+          ok: false,
+          error:
+            parsed?.error ||
+            "Redeploy updated scripts/google-drive-webhook.gs as a New Version to enable live Export Links Google Sheet provisioning.",
+        };
+      }
+    } catch (err: any) {
+      res = { ok: false, error: err?.message || "Could not reach Google Apps Script webhook." };
+    }
+  }
+
+  if (!res) {
+    return {
+      ok: false,
+      error: "Configure the Google Apps Script Webhook URL in Admin Settings first.",
+    };
+  }
+
+  if (res.ok && res.sheetId && res.sheetUrl) {
+    mockStore.saveSettings({
+      exportLinksSheetId: res.sheetId,
+      exportLinksSheetUrl: res.sheetUrl,
+    });
+    mockStore.addActivityLog("Admin", "sheet.export_links_provisioned", {
+      sheetId: res.sheetId,
+      sheetUrl: res.sheetUrl,
+      tabs: res.tabs,
+    });
+  }
+
+  return res;
+};
+
+/**
+ * Download a local multi-tab Excel workbook (.xlsx) mirroring the unified Google Sheet:
+ * One tab per trainer (Anirudh, Ashish Dokwal, Test, Sumit, ...),
+ * exact 4 columns: Timestamp | Date | School Name | Export Link.
+ */
+export const exportTrainerLinksWorkbook = async (
+  trainers: AppUser[],
+  visits: Visit[]
+): Promise<void> => {
+  const XLSX = await import("xlsx");
+  const wb = XLSX.utils.book_new();
+
+  // Pull locally logged export link rows if running on dev server
+  let serverLogRows: ExportLinkRow[] = [];
+  try {
+    const resp = await fetch("/api/export-links-log");
+    const ct = resp.headers?.get?.("content-type") || "";
+    if (resp.ok && ct.includes("application/json")) {
+      const json = await resp.json();
+      if (Array.isArray(json)) serverLogRows = json;
+    }
+  } catch {}
+
+  const rowsByTrainer = new Map<string, ExportLinkRow[]>();
+  const dedupeKeys = new Set<string>();
+
+  const pushRow = (r: ExportLinkRow) => {
+    const trainerKey = (r.trainerName || "Trainer").trim();
+    const key = `${trainerKey.toLowerCase()}|${r.date}|${r.schoolName.trim().toLowerCase()}|${r.link.trim()}|${r.timestamp}`;
+    if (dedupeKeys.has(key)) return;
+    dedupeKeys.add(key);
+    const list = rowsByTrainer.get(trainerKey) || [];
+    list.push(r);
+    rowsByTrainer.set(trainerKey, list);
+  };
+
+  for (const r of serverLogRows) {
+    if (r && r.link) pushRow(r);
+  }
+
+  for (const v of visits) {
+    const fallbackTs = v.submittedAt?.toDate
+      ? v.submittedAt.toDate().toLocaleString("en-IN")
+      : formatSheetDateDmy(v.date);
+    const entries = getVisitExportLinkEntries(v);
+    for (const entry of entries) {
+      const entryLinks = getEntryExportLinks(entry);
+      const ts = entry.submittedAt || fallbackTs;
+      const d = formatSheetDateDmy(v.date);
+      for (const lnk of entryLinks) {
+        pushRow({
+          timestamp: ts,
+          date: d,
+          schoolName: entry.schoolName || "School",
+          link: lnk,
+          trainerName: v.trainerName || "Trainer",
+          trainerId: v.trainerId,
+          visitId: v.id,
+          schoolId: entry.id,
+        });
+      }
+    }
+  }
+
+  // Ensure every active trainer gets their own tab (even if 0 links logged yet)
+  const trainerNames: string[] = [];
+  const seenTabs = new Set<string>();
+  const registerTrainer = (name: string) => {
+    const clean = (name || "").trim();
+    if (!clean) return;
+    if (!seenTabs.has(clean.toLowerCase())) {
+      seenTabs.add(clean.toLowerCase());
+      trainerNames.push(clean);
+    }
+  };
+
+  for (const t of trainers.filter((u) => u.role === "trainer")) {
+    registerTrainer(t.name);
+  }
+  for (const k of rowsByTrainer.keys()) {
+    registerTrainer(k);
+  }
+
+  const usedSheetNames = new Set<string>();
+  for (const trainerName of trainerNames) {
+    // Find rows matching trainerName case-insensitively
+    let rows: ExportLinkRow[] = [];
+    for (const [k, list] of rowsByTrainer.entries()) {
+      if (k.toLowerCase() === trainerName.toLowerCase()) {
+        rows = rows.concat(list);
+      }
+    }
+
+    const aoa: any[][] = [["Timestamp", "Date", "School Name", "Export Link"]];
+    let prevGroupKey = "";
+    for (const r of rows) {
+      const groupKey = `${r.timestamp}|${r.date}|${r.schoolName.trim().toLowerCase()}`;
+      const isFirstInBatch = groupKey !== prevGroupKey;
+      prevGroupKey = groupKey;
+      aoa.push([
+        isFirstInBatch ? r.timestamp : "",
+        isFirstInBatch ? r.date : "",
+        isFirstInBatch ? r.schoolName : "",
+        r.link,
+      ]);
+    }
+
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws["!cols"] = [{ wch: 24 }, { wch: 14 }, { wch: 30 }, { wch: 70 }];
+
+    const baseTab = trainerName.replace(/[\\/?*\[\]:]/g, "").trim().slice(0, 28) || "Trainer";
+    let tabName = baseTab;
+    let suffix = 2;
+    while (usedSheetNames.has(tabName.toLowerCase())) {
+      tabName = `${baseTab.slice(0, 25)}_${suffix++}`;
+    }
+    usedSheetNames.add(tabName.toLowerCase());
+    XLSX.utils.book_append_sheet(wb, ws, tabName);
+  }
+
+  const fileName = `Trainer_Export_Links_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  XLSX.writeFile(wb, fileName);
 };
 
 export const getAppSettings = async (): Promise<AppSettings> => {
@@ -547,11 +806,19 @@ export const exportVisitsToSpreadsheet = async (visits: Visit[], formatType: "xl
         "Submitted At": v.submittedAt?.toDate ? v.submittedAt.toDate().toLocaleString("en-IN") : "-",
       });
     } else {
-      v.schools.forEach((s) => {
+      const visitEntries = getVisitExportLinkEntries(v);
+      v.schools.forEach((s, sIdx) => {
         const photos = v.photos?.[s.id] || [];
         const hasEntry = photos.some((p) => p.category === "entry");
         const hasExit = photos.some((p) => p.category === "exit");
         const extraCount = photos.filter((p) => p.category !== "entry" && p.category !== "exit").length;
+        const matchedEntries = visitEntries.filter(
+          (e) =>
+            e.schoolName?.trim().toLowerCase() === (s.name || "").trim().toLowerCase() ||
+            (sIdx === 0 && visitEntries.length === 1 && !e.schoolName?.trim())
+        );
+        const exportLinks = matchedEntries.flatMap((e) => getEntryExportLinks(e));
+        const savedAt = matchedEntries.find((e) => e.submittedAt)?.submittedAt || "-";
         rows.push({
           "Visit Date": v.date,
           "Trainer Name": v.trainerName,
@@ -565,6 +832,9 @@ export const exportVisitsToSpreadsheet = async (visits: Visit[], formatType: "xl
           "Extra Photos": extraCount,
           "Photos Count": photos.length,
           "Photos Links": photos.map((p) => p.link).join(", "),
+          "Export Links Count": exportLinks.length,
+          "Export Links": exportLinks.join("\n"),
+          "Export Links Saved At": savedAt,
           "Adobe Gallery Done": v.adobeGalleryDone ? "Yes" : "No",
           "Submitted At": v.submittedAt?.toDate ? v.submittedAt.toDate().toLocaleString("en-IN") : "-",
         });

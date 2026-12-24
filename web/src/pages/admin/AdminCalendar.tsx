@@ -27,6 +27,7 @@ import { Button } from "../../components/ui/Button";
 import { Modal } from "../../components/ui/Modal";
 import { Input } from "../../components/ui/Input";
 import { formatISTDate, getNowInIST, displayDate } from "../../lib/dates";
+import { getEntryExportLinks, getVisitExportLinkEntries } from "../../lib/exportLinks";
 import {
   collectAvailableStates,
   DATAHOUSE_ROOT_FOLDER_URL,
@@ -489,6 +490,53 @@ export const AdminCalendar: React.FC = () => {
                     )}
                   </div>
                 </div>
+
+                {/* Recorded Student Export Links Entries */}
+                {(() => {
+                  const linkEntries = getVisitExportLinkEntries(activeDayVisit);
+                  if (linkEntries.length === 0) return null;
+                  return (
+                    <div>
+                      <h4 className="font-bold text-slate-900 dark:text-white mb-2 uppercase tracking-wider text-[11px]">
+                        Student Adobe Express Export Links
+                      </h4>
+                      <div className="flex flex-col gap-2">
+                        {linkEntries.map((entry, eIdx) => {
+                          const links = getEntryExportLinks(entry);
+                          return (
+                            <div
+                              key={entry.id || eIdx}
+                              className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/30 dark:bg-indigo-950/20 p-3 flex flex-col gap-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-bold text-slate-900 dark:text-white">
+                                  {eIdx + 1}. {entry.schoolName || `School Entry ${eIdx + 1}`}
+                                </span>
+                                <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                                  {links.length} links
+                                  {entry.submittedAt ? ` • ${entry.submittedAt}` : ""}
+                                </span>
+                              </div>
+                              <div className="max-h-24 overflow-y-auto flex flex-col gap-0.5">
+                                {links.map((lnk, lIdx) => (
+                                  <a
+                                    key={`${lnk}_${lIdx}`}
+                                    href={lnk}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="font-mono text-[10px] text-indigo-600 dark:text-indigo-400 hover:underline truncate"
+                                  >
+                                    {lIdx + 1}. {lnk}
+                                  </a>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Status Override Controls */}
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50 dark:bg-slate-800/40">

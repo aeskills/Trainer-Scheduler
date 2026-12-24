@@ -1,21 +1,29 @@
 import { get, set, del } from "idb-keyval";
-import { School } from "../types";
+import { ExportLinkEntry, School } from "../types";
 
 export interface DraftPlan {
   visitDate: string;
   schools: School[];
   adobeGalleryDone: boolean;
+  exportLinkEntries?: ExportLinkEntry[];
   savedLocallyAt: number;
 }
 
 const draftKey = (userId: string, dateStr: string) => `tp_draft_${userId}_${dateStr}`;
 
-export async function saveLocalDraft(userId: string, dateStr: string, schools: School[], adobeGalleryDone = false): Promise<void> {
+export async function saveLocalDraft(
+  userId: string,
+  dateStr: string,
+  schools: School[],
+  adobeGalleryDone = false,
+  exportLinkEntries?: ExportLinkEntry[]
+): Promise<void> {
   try {
     const data: DraftPlan = {
       visitDate: dateStr,
       schools,
       adobeGalleryDone,
+      exportLinkEntries,
       savedLocallyAt: Date.now(),
     };
     await set(draftKey(userId, dateStr), data);

@@ -235,39 +235,149 @@ function localDevApiPlugin() {
           req.on("end", async () => {
             try {
               const data = JSON.parse(body || "{}");
-              const { state, trainerName, date, displayDate, schoolName, links } = data;
+              const {
+                state,
+                trainerId,
+                trainerName,
+                date,
+                displayDate,
+                timestamp,
+                visitId,
+                schoolId,
+                schoolName,
+                exportLinks,
+                links,
+                rawText,
+                sheetId,
+                rootFolderId,
+                webhookUrl: payloadWebhook,
+              } = data;
 
-              const webhookUrl = resolveWebhookUrl();
+              const saved = readSavedSettings();
+              const webhookUrl = resolveWebhookUrl(payloadWebhook);
+              const targetRootId = rootFolderId || saved?.datahouseRootFolderId || DATAHOUSE_ROOT_ID;
+              const targetSheetId = sheetId || saved?.exportLinksSheetId || "";
 
-              const sheetUrlMap: Record<string, string> = {
-                Delhi: "https://docs.google.com/spreadsheets/d/1DLLKjvoUoo0DO45w3EZJGMBQfJfUztDY4W8tfNnr2uw/edit?usp=sharing",
-                "Uttar Pradesh": "https://docs.google.com/spreadsheets/d/1Em3sqjwpjDO-dLffBrdNL5GDB3GxU3UBPMW5Qs3w3a8/edit?usp=drivesdk",
-                UP: "https://docs.google.com/spreadsheets/d/1Em3sqjwpjDO-dLffBrdNL5GDB3GxU3UBPMW5Qs3w3a8/edit?usp=drivesdk",
-                Uttarakhand: "https://docs.google.com/spreadsheets/d/1lSU9ZybieHdrja7jgcHETfouwvraljRQJm50lBI4EJU/edit?usp=drive_link",
-                UK: "https://docs.google.com/spreadsheets/d/1lSU9ZybieHdrja7jgcHETfouwvraljRQJm50lBI4EJU/edit?usp=drive_link",
-              };
-              const targetSheetUrl = sheetUrlMap[state] || sheetUrlMap.Delhi;
+              // Bifurcate URLs server-side too so local log & Apps Script always receive single clean URLs
+              const rawSource = [
+                Array.isArray(exportLinks) ? exportLinks.join("\n") : "",
+                Array.isArray(links) ? links.join("\n") : typeof links === "string" ? links : "",
+                typeof rawText === "string" ? rawText : "",
+              ]
+                .filter(Boolean)
+                .join("\n");
 
+              const separated = rawSource
+                .replace(/(https?:\/\/)/gi, " $1")
+                .replace(/([,;)\]}])((?:www\.|(?:new\.)?express\.adobe\.com\/|adobe\.ly\/))/gi, "$1 $2");
+              const matches =
+                separated.match(
+                  /(?:https?:\/\/|www\.|(?:new\.)?express\.adobe\.com\/|adobe\.ly\/)[^\s<>"'`,;|]+/gi
+                ) || [];
+              const seen = new Set<string>();
+              const cleanLinks: string[] = [];
+              for (const m of matches) {
+                let u = m
+                  .trim()
+                  .replace(/^[([{"'<]+/, "")
+                  .replace(/[)\]}"'>.,;:!?]+$/g, "");
+                if (!/^https?:\/\//i.test(u)) u = `https://${u}`;
+                if (u.length < 10 || !/^https?:\/\/[a-z0-9.-]+\.[a-z]{2,}/i.test(u)) continue;
+                const k = u.replace(/\/+$/, "");
+                if (!seen.has(k)) {
+                  seen.add(k);
+                  cleanLinks.push(u);
+                }
+              }
+
+              const now = new Date();
+              const ist = new Date(now.getTime() + now.getTimezoneOffset() * 60000 + 330 * 60000);
+              const dd = String(ist.getDate()).padStart(2, "0");
+              const mm = String(ist.getMonth() + 1).padStart(2, "0");
+              const yyyy = ist.getFullYear();
+              const h24 = ist.getHours();
+              const ampm = h24 >= 12 ? "PM" : "AM";
+              const h12 = String(h24 % 12 || 12).padStart(2, "0");
+              const min = String(ist.getMinutes()).padStart(2, "0");
+              const sec = String(ist.getSeconds()).padStart(2, "0");
+              const finalTimestamp =
+                (timestamp || "").toString().trim() || `${dd}/${mm}/${yyyy}, ${h12}:${min}:${sec} ${ampm}`;
+
+              let finalDate = (displayDate || date || "").toString().trim();
+              const isoDate = finalDate.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+              if (isoDate) {
+                finalDate = `${isoDate[3].padStart(2, "0")}/${isoDate[2].padStart(2, "0")}/${isoDate[1]}`;
+              } else if (!finalDate) {
+                finalDate = `${dd}/${mm}/${yyyy}`;
+              }
+
+              // Persist row-wise backup locally in .data/exportLinks.json
+              try {
+                const dataDir = path.resolve(__dirname, ".data");
+                const linksLogFile = path.resolve(dataDir, "exportLinks.json");
+                if (!fs.existsSync(dataDir)) {
+                  fs.mkdirSync(dataDir, { recursive: true });
+                }
+                let existingRows: any[] = [];
+                if (fs.existsSync(linksLogFile)) {
+                  const parsedLog = JSON.parse(fs.readFileSync(linksLogFile, "utf-8") || "[]");
+                  if (Array.isArray(parsedLog)) existingRows = parsedLog;
+                }
+                for (const lnk of cleanLinks) {
+                  existingRows.push({
+                    timestamp: finalTimestamp,
+                    date: finalDate,
+                    schoolName: schoolName || "School",
+                    link: lnk,
+                    trainerName: trainerName || "Trainer",
+                    trainerId: trainerId || "",
+                    visitId: visitId || "",
+                    schoolId: schoolId || "",
+                  });
+                }
+                fs.writeFileSync(linksLogFile, JSON.stringify(existingRows, null, 2), "utf-8");
+              } catch (logErr) {
+                console.warn("Local exportLinks.json write warning:", logErr);
+              }
+
+              // Forward live to Apps Script (uses `exportLinks` so older Apps Script never pollutes legacy state sheets)
               if (webhookUrl) {
                 try {
                   const resp = await fetch(webhookUrl, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
-                      action: "submitSheetLinks",
+                      action: "submitSchoolExportLinks",
+                      rootFolderId: targetRootId,
+                      sheetId: targetSheetId,
                       state,
                       trainerName,
                       date,
-                      displayDate,
+                      displayDate: finalDate,
+                      timestamp: finalTimestamp,
                       schoolName,
-                      links,
+                      exportLinks: cleanLinks,
                     }),
                     redirect: "follow",
                   });
                   const text = await resp.text();
                   try {
                     const parsed = JSON.parse(text);
-                    if (parsed && parsed.ok) {
+                    if (parsed && parsed.ok && parsed.schemaVersion === 2) {
+                      // Auto-cache newly created Export Links Google Sheet ID & URL into .data/settings.json
+                      if (parsed.sheetId && parsed.sheetUrl) {
+                        try {
+                          const dataDir = path.resolve(__dirname, ".data");
+                          const settingsFile = path.resolve(dataDir, "settings.json");
+                          if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+                          const merged = {
+                            ...readSavedSettings(),
+                            exportLinksSheetId: parsed.sheetId,
+                            exportLinksSheetUrl: parsed.sheetUrl,
+                          };
+                          fs.writeFileSync(settingsFile, JSON.stringify(merged, null, 2), "utf-8");
+                        } catch {}
+                      }
                       res.setHeader("Content-Type", "application/json");
                       res.end(JSON.stringify(parsed));
                       return;
@@ -276,19 +386,25 @@ function localDevApiPlugin() {
                     // Handled below
                   }
                 } catch (fetchErr) {
-                  console.warn("Apps Script fetch notice:", fetchErr);
+                  console.warn("Apps Script export links fetch notice:", fetchErr);
                 }
               }
 
-              const linkCount = Array.isArray(links) ? links.length : (links || "").split(/\r?\n/).filter(Boolean).length;
               res.setHeader("Content-Type", "application/json");
               res.end(
                 JSON.stringify({
                   ok: true,
+                  syncedToGoogleSheet: false,
+                  sheetId: targetSheetId || undefined,
+                  sheetUrl: saved?.exportLinksSheetUrl || undefined,
                   tabName: trainerName || "Trainer",
-                  rowsAdded: linkCount,
-                  sheetUrl: targetSheetUrl,
-                  message: `Successfully processed ${linkCount} links for ${trainerName || "Trainer"}`,
+                  timestamp: finalTimestamp,
+                  date: finalDate,
+                  schoolName: schoolName || "School",
+                  rowsAdded: cleanLinks.length,
+                  links: cleanLinks,
+                  warning:
+                    "Saved locally. Redeploy updated scripts/google-drive-webhook.gs to sync live to the unified Export Links Google Sheet.",
                 })
               );
             } catch (err: any) {
@@ -297,6 +413,93 @@ function localDevApiPlugin() {
               res.end(JSON.stringify({ ok: false, error: err.message }));
             }
           });
+        } else if (req.url === "/api/provision-export-sheet" && req.method === "POST") {
+          let body = "";
+          req.on("data", (chunk: any) => {
+            body += chunk;
+          });
+          req.on("end", async () => {
+            try {
+              const data = JSON.parse(body || "{}");
+              const saved = readSavedSettings();
+              const webhookUrl = resolveWebhookUrl(data.webhookUrl);
+              const targetRootId = data.rootFolderId || saved?.datahouseRootFolderId || DATAHOUSE_ROOT_ID;
+              const targetSheetId = data.sheetId || saved?.exportLinksSheetId || "";
+
+              if (!webhookUrl) {
+                res.setHeader("Content-Type", "application/json");
+                res.end(
+                  JSON.stringify({
+                    ok: false,
+                    reason: "DRIVE_NOT_CONFIGURED",
+                    message: "Configure the Google Apps Script Webhook URL in Admin Settings first.",
+                  })
+                );
+                return;
+              }
+
+              const resp = await fetch(webhookUrl, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "provisionExportLinksSheet",
+                  rootFolderId: targetRootId,
+                  sheetId: targetSheetId,
+                  trainers: Array.isArray(data.trainers) ? data.trainers : [],
+                }),
+                redirect: "follow",
+              });
+              const text = await resp.text();
+              let parsed: any = null;
+              try {
+                parsed = JSON.parse(text);
+              } catch {
+                parsed = { ok: false, error: "Invalid JSON response from Apps Script webhook." };
+              }
+
+              if (parsed?.ok && parsed?.schemaVersion === 2 && parsed.sheetId && parsed.sheetUrl) {
+                try {
+                  const dataDir = path.resolve(__dirname, ".data");
+                  const settingsFile = path.resolve(dataDir, "settings.json");
+                  if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+                  const merged = {
+                    ...readSavedSettings(),
+                    exportLinksSheetId: parsed.sheetId,
+                    exportLinksSheetUrl: parsed.sheetUrl,
+                  };
+                  fs.writeFileSync(settingsFile, JSON.stringify(merged, null, 2), "utf-8");
+                } catch {}
+                res.setHeader("Content-Type", "application/json");
+                res.end(JSON.stringify(parsed));
+                return;
+              }
+
+              res.setHeader("Content-Type", "application/json");
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  error:
+                    parsed?.error ||
+                    "Your deployed Google Apps Script needs to be updated with the latest scripts/google-drive-webhook.gs (and re-deployed as a New Version with Sheets access).",
+                })
+              );
+            } catch (err: any) {
+              res.setHeader("Content-Type", "application/json");
+              res.end(JSON.stringify({ ok: false, error: err.message }));
+            }
+          });
+        } else if (req.url === "/api/export-links-log" && req.method === "GET") {
+          const linksLogFile = path.resolve(__dirname, ".data", "exportLinks.json");
+          let rows: any[] = [];
+          try {
+            if (fs.existsSync(linksLogFile)) {
+              const parsed = JSON.parse(fs.readFileSync(linksLogFile, "utf-8") || "[]");
+              if (Array.isArray(parsed)) rows = parsed;
+            }
+          } catch {}
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify(rows));
+          return;
         } else if (req.url === "/api/custom-trainers") {
           // Persist runtime custom trainers outside src/ so adding/editing trainers NEVER triggers a Vite HMR reload storm
           const dataDir = path.resolve(__dirname, ".data");

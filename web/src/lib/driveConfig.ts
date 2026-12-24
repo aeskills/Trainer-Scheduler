@@ -15,9 +15,27 @@ import { Photo, PhotoCategory } from "../types";
 export const DATAHOUSE_ROOT_NAME = "Trainer Scheduler Portal Datahouse";
 export const DATAHOUSE_ROOT_FOLDER_ID = "1Yup-XHNEFQ8k_1PMLJmj_qmckn27pI0a";
 export const DATAHOUSE_ROOT_FOLDER_URL = `https://drive.google.com/drive/folders/${DATAHOUSE_ROOT_FOLDER_ID}`;
+export const EXPORT_LINKS_SHEET_NAME = "Trainer Export Links - Trainer Scheduler Portal";
+export const EXPORT_LINKS_SHEET_ID = "1mOyZ3jgS74b5NZPErB0C_Jdjt-O1UR0Jc4rn0_2Z7Nc";
+export const EXPORT_LINKS_SHEET_URL = `https://docs.google.com/spreadsheets/d/${EXPORT_LINKS_SHEET_ID}/edit`;
 export const DEFAULT_DRIVE_WEBHOOK_URL =
   import.meta.env?.VITE_DRIVE_WEBHOOK_URL ||
   "https://script.google.com/macros/s/AKfycbwWuynLIUZThrjRtkf0dVR0SNRQKtIW3J1g6jweR5YTYGiUyBUWPQ1UnPX4AbNB4ckSAA/exec";
+
+/** Extract Google Spreadsheet ID from either a raw ID or a full docs.google.com/spreadsheets/d/{ID}/... URL */
+export function extractSpreadsheetId(raw?: string | null): string {
+  const s = (raw || "").trim();
+  if (!s) return "";
+  const urlMatch = s.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (urlMatch) return urlMatch[1];
+  if (/^[a-zA-Z0-9-_]{20,}$/.test(s)) return s;
+  return "";
+}
+
+export function buildSpreadsheetUrl(sheetId?: string | null): string {
+  const id = extractSpreadsheetId(sheetId);
+  return id ? `https://docs.google.com/spreadsheets/d/${id}/edit` : "";
+}
 
 export const DEFAULT_STATES: string[] = [
   "Uttar Pradesh",

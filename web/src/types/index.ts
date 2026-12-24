@@ -40,6 +40,38 @@ export interface School {
   name: string;
   targetStudents: number | null;
   trainedStudents: number | null;
+  /** @deprecated Legacy field kept for backward compatibility with existing stored visits */
+  exportLinksText?: string;
+  /** @deprecated Legacy field kept for backward compatibility with existing stored visits */
+  exportLinks?: string[];
+  exportLinksSubmittedAt?: string;
+  exportLinksSubmittedCount?: number;
+  exportLinksSubmittedHash?: string;
+  exportLinksTabName?: string;
+  exportLinksSheetUrl?: string;
+}
+
+export interface ExportLinkEntry {
+  id: string;
+  schoolName: string;
+  rawText?: string;
+  links?: string[];
+  submittedAt?: string;
+  submittedCount?: number;
+  submittedHash?: string;
+  tabName?: string;
+  sheetUrl?: string;
+}
+
+export interface ExportLinkRow {
+  timestamp: string;
+  date: string; // DD/MM/YYYY
+  schoolName: string;
+  link: string;
+  trainerName: string;
+  trainerId?: string;
+  visitId?: string;
+  schoolId?: string;
 }
 
 export interface Photo {
@@ -66,6 +98,7 @@ export interface Visit {
   photoCounters?: Record<string, number>;
   photoCount?: number;
   adobeGalleryDone: boolean;
+  exportLinkEntries?: ExportLinkEntry[];
   adobeSubmissionLinks?: string[];
   adobeSubmissionStatus?: "PENDING" | "SUBMITTED";
   adobeSubmissionDate?: string;
@@ -83,6 +116,9 @@ export interface AppSettings {
   stateLinks: Record<string, string>;
   driveLinks?: Record<string, string>;
   activitySheetLinks?: Record<string, string>;
+  exportLinksSheetId?: string;
+  exportLinksSheetUrl?: string;
+  exportLinksSheetName?: string;
   datahouseRootFolderId?: string;
   datahouseRootUrl?: string;
   driveWebhookUrl?: string;
